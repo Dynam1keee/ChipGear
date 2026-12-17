@@ -18,6 +18,7 @@ jobs:
   deploy:
     needs: test
     runs-on: ubuntu-latest
+    environment: production
     env:
       APP_DIR: /home/ubuntu/apps/ChipGear
       WEB_DIR: /var/www/chipgear
