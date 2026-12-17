@@ -1,16 +1,10 @@
 name: Deploy
 
-# Runs after every push to main (only if the CI checks pass) and by hand
-# (Actions -> Deploy -> Run workflow). Setup steps: deploy/README.md.
+# Runs after every push to main (only if the CI checks pass) and by hand.
 on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      replace_database:
-        description: Replace the database on the server with db.sqlite3 from the repository (a backup is made first)
-        type: boolean
-        default: false
 
 # Two deploys at the same time would fight over the same files.
 concurrency:
@@ -24,13 +18,14 @@ jobs:
   deploy:
     needs: test
     runs-on: ubuntu-latest
+    environment: production
     env:
-      APP_DIR: /home/ubuntu/apps/ChipGear   # Django code, .env, db.sqlite3, virtual environment
-      WEB_DIR: /var/www/chipgear            # built frontend, static and media files (served by Nginx)
-      PYTHON: /home/ubuntu/apps/ChipGear/.venv/bin/python
+      APP_DIR: /home/ubuntu/apps/ChipGear
+      WEB_DIR: /var/www/chipgear
+      PYTHON: /home/ubuntu/apps/ChipGear/.venv312/bin/python
       SERVICE: chipgear                     # systemd service of Gunicorn
+      DEPLOY_SHA: ${{ github.sha }}
       SSH_TARGET: ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}
-      REPLACE_DB: ${{ inputs.replace_database == true }}
     steps:
       - uses: actions/checkout@v4
 
@@ -60,44 +55,73 @@ jobs:
           ssh-keygen -y -f ~/.ssh/id_ed25519 > /dev/null
 
       - name: Upload the Django code
-        # No --delete: the server keeps its own .env, virtual environment and database.
+        # Never delete or overwrite server runtime data.
         run: |
           rsync -az \
-            --exclude '.git' --exclude '.github' --exclude '.env' --exclude '.venv' --exclude 'venv' \
-            --exclude 'db.sqlite3' --exclude 'media' --exclude 'staticfiles' --exclude 'frontend' \
+            --exclude '.git' --exclude '.github' --exclude '.env' \
+            --exclude '.venv' --exclude '.venv312' --exclude 'venv' \
+            --exclude 'db.sqlite3' --exclude 'db.backup-*.sqlite3' --exclude '*_backup.sqlite3' \
+            --exclude 'media' --exclude 'staticfiles' --exclude 'frontend' \
+            --exclude 'media/users_images' --exclude 'media/uploads' \
             --exclude 'docs' --exclude 'screenshots' --exclude '__pycache__' \
             ./ "$SSH_TARGET:$APP_DIR/"
 
       - name: Upload the frontend and the product photos
         run: |
           rsync -az --delete frontend/dist/ "$SSH_TARGET:$WEB_DIR/frontend/"
-          rsync -az media/ "$SSH_TARGET:$WEB_DIR/media/"
-
-      - name: Upload the database
-        if: ${{ env.REPLACE_DB == 'true' }}
-        run: rsync -az db.sqlite3 "$SSH_TARGET:$APP_DIR/db.sqlite3.incoming"
+          rsync -az --exclude 'users_images/' --exclude 'uploads/' media/ "$SSH_TARGET:$WEB_DIR/media/"
 
       - name: Update the server
         run: |
           ssh "$SSH_TARGET" bash -s <<EOF
           set -euo pipefail
           cd "$APP_DIR"
-          if [ "$REPLACE_DB" = "true" ]; then
-            sudo systemctl stop "$SERVICE"
-            if [ -f db.sqlite3 ]; then cp -a db.sqlite3 "db.backup-\$(date +%Y%m%d-%H%M%S).sqlite3"; fi
-            mv db.sqlite3.incoming db.sqlite3
-          fi
+          test -x "$PYTHON"
+          test -x "$APP_DIR/.venv312/bin/gunicorn"
           "$PYTHON" -m pip install -q -r requirements.txt
+          "$PYTHON" -m pip check
+          "$PYTHON" manage.py check
+          "$PYTHON" manage.py makemigrations --check --dry-run
+          "$PYTHON" -m gunicorn --version
+          "$PYTHON" -c 'import django; assert django.get_version() == "6.1.4", django.get_version()'
+          if [ -f db.sqlite3 ]; then
+            backup="db.backup-pre-deploy-\$(date +%Y%m%d-%H%M%S)-$DEPLOY_SHA.sqlite3"
+            if [ -e "\$backup" ]; then
+              echo "Refusing to overwrite existing database backup: \$backup" >&2
+              exit 1
+            fi
+            "$PYTHON" -c 'import sqlite3,sys; src=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True); dst=sqlite3.connect(sys.argv[2]); src.backup(dst); dst.close(); src.close()' db.sqlite3 "\$backup"
+            "$PYTHON" -c 'import sqlite3,sys; c=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True); result=c.execute("PRAGMA integrity_check").fetchone()[0]; c.close(); assert result == "ok", result' "\$backup"
+          fi
+          "$PYTHON" manage.py migrate --plan
           "$PYTHON" manage.py migrate --noinput
           "$PYTHON" manage.py collectstatic --noinput
-          sudo systemctl restart "$SERVICE"
+          exec_start="\$(systemctl show "$SERVICE" -p ExecStart --value)"
+          case "\$exec_start" in
+            *"/home/ubuntu/apps/ChipGear/.venv312/bin/gunicorn"*) ;;
+            *) echo "Unexpected ExecStart: \$exec_start" >&2; exit 1 ;;
+          esac
+          [ "\$(systemctl show "$SERVICE" -p User --value)" = "ubuntu" ]
+          [ "\$(systemctl show "$SERVICE" -p Group --value)" = "www-data" ]
+          [ "\$(systemctl show "$SERVICE" -p WorkingDirectory --value)" = "$APP_DIR" ]
+          if ! sudo systemctl restart "$SERVICE"; then
+            sudo systemctl start "$SERVICE" || true
+            exit 1
+          fi
           sleep 2
           sudo systemctl is-active "$SERVICE"
+          for endpoint in /api/categories/ /api/products/ /api/auth/csrf/ /api/auth/me/ /admin/login/; do
+            curl --fail --silent --show-error --max-time 10 "http://127.0.0.1:8000\$endpoint" >/dev/null
+          done
           EOF
 
       - name: Check the site
         env:
           HOST: ${{ secrets.DEPLOY_HOST }}
         run: |
-          curl -fsS --retry 5 --retry-delay 3 "http://$HOST/api/categories/" > /dev/null
-          curl -fsS "http://$HOST/" | grep -q '<div id="root">'
+          curl -fsS --retry 5 --retry-delay 3 --max-time 10 "http://$HOST/api/categories/" > /dev/null
+          curl -fsS --max-time 10 "http://$HOST/api/products/" > /dev/null
+          curl -fsS --max-time 10 "http://$HOST/api/auth/csrf/" > /dev/null
+          curl -fsS --max-time 10 "http://$HOST/api/auth/me/" > /dev/null
+          curl -fsS --max-time 10 "http://$HOST/admin/login/" > /dev/null
+          curl -fsS --max-time 10 "http://$HOST/" | grep -q '<div id="root">'

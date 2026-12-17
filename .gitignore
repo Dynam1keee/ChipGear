@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 venv/
 .venv/
+.venv312/
 
 # IDE
 .vscode/
@@ -16,9 +17,20 @@ venv/
 # Collected static files
 staticfiles/
 
-# Database backups
+# Runtime database files
+db.sqlite3
+db.backup-*.sqlite3
 *_backup.sqlite3
+
+# Runtime uploads and local tooling
+media/users_images/
+media/uploads/
+.pytest_cache/
+.mypy_cache/
+.coverage
+*.log
 
 # OS
 .DS_Store
 Thumbs.db
+.venv312-django61/

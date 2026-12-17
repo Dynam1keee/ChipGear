@@ -9,10 +9,10 @@ What a deploy does:
 1. Runs the CI checks (backend tests and the frontend build).
 2. Builds the frontend and uploads it with `rsync` over SSH.
 3. Uploads the Django code and the product photos.
-4. On the server: `pip install`, `migrate`, `collectstatic`, restart the service.
-5. Checks that `/api/categories/` and the home page answer.
+4. On the server: create a SQLite backup with the SQLite backup API, install production dependencies in `.venv312`, validate Django and migrations, run `migrate --noinput`, run `collectstatic`, then restart the service.
+5. Checks the API, admin login and React home page before reporting success.
 
-The server database `db.sqlite3` is **never** overwritten by a normal deploy, because real orders and users live there. The only way to replace it is the checkbox *Replace the database* in the manual run. The old database is saved first as `db.backup-<date>.sqlite3` in the project folder.
+The server database `db.sqlite3` is never copied from GitHub and is never replaced by this workflow. Before migrations, the workflow creates a timestamped `db.backup-pre-deploy-<date>.sqlite3` beside the database using SQLite's online backup API. Keep these backups and verify one before any manual database maintenance.
 
 ## One-time server setup
 
@@ -42,10 +42,10 @@ sudo nginx -t && sudo systemctl reload nginx
 **4. Restart without a password.** The `ubuntu` user on Oracle images usually already has passwordless `sudo`. If not, run `sudo visudo -f /etc/sudoers.d/chipgear` and add:
 
 ```
-ubuntu ALL=(root) NOPASSWD: /usr/bin/systemctl stop chipgear, /usr/bin/systemctl restart chipgear, /usr/bin/systemctl is-active chipgear
+ubuntu ALL=(root) NOPASSWD: /usr/bin/systemctl restart chipgear, /usr/bin/systemctl start chipgear, /usr/bin/systemctl is-active chipgear
 ```
 
-**5. Virtual environment.** The workflow uses `/home/ubuntu/apps/ChipGear/.venv/bin/python`. If your environment has another name, change `PYTHON` in `deploy.yml`.
+**5. Virtual environment.** The workflow uses `/home/ubuntu/apps/ChipGear/.venv312/bin/python`, backed by `/opt/python/3.12/bin/python3.12`. The `chipgear.service` unit must use `/home/ubuntu/apps/ChipGear/.venv312/bin/gunicorn`.
 
 **6. Deploy key.** On your computer:
 
@@ -71,12 +71,28 @@ Port 22 must be open in the Oracle security list for GitHub's runners (it usuall
 
 ## First deploy
 
-1. Run the workflow by hand on the branch you want to publish, with *Replace the database* checked. The old database is backed up on the server.
-2. Open the site and check the home page, a product, login and the admin panel (`/admin/`). Create an administrator on the server with `manage.py createsuperuser`, because the repository database has no users.
-3. After that, every push to `main` deploys by itself and keeps the server database.
+1. Run the workflow by hand on the branch you want to publish.
+2. Confirm the pre-restart checks, backup path and migration plan in the Actions log.
+3. Open the site and check the home page, a product, login and the admin panel (`/admin/`).
+4. After that, every push to `main` deploys by itself and keeps the server database and user uploads.
 
 ## Rollback
 
-- Code: push the previous commit to `main` again (or run the workflow on an older branch or tag).
-- Database: stop the service, copy a `db.backup-*.sqlite3` file back to `db.sqlite3`, start the service.
+- Code: rerun the workflow for the previous commit or tag. This is a new deployment of older code; it is not an atomic rollback and does not automatically restore the previous virtualenv, dependencies, static files or database state.
+- Database: do not restore automatically. In a separate maintenance procedure, stop the service, validate a selected `db.backup-*.sqlite3`, restore it with an approved SQLite procedure, then start the service.
 - The first (server-rendered) version of the site is kept in the branch `legacy-django`.
+
+### Manual SQLite recovery after a failed migration
+
+If a migration fails or the database must be restored, perform this procedure manually during a maintenance window:
+
+1. Stop the application service before touching the database. Never copy a backup over the active SQLite file while Gunicorn is running.
+2. Save the current `db.sqlite3` as a separate diagnostic copy before restoring anything.
+3. Check the selected `db.backup-pre-deploy-*.sqlite3` with `PRAGMA integrity_check` and confirm that it is the intended backup.
+4. Restore the validated backup in place of `db.sqlite3` using an approved SQLite-safe procedure.
+5. Run `PRAGMA integrity_check` again on the restored database.
+6. Use a code version known to be compatible with the restored schema. Do not assume that the previous code is automatically compatible with the current database schema.
+7. Check the migration state with `manage.py showmigrations` before starting the service; do not apply or reverse migrations as part of an emergency restore without a separate approved plan.
+8. Start the compatible application version and perform the documented read-only health checks.
+
+Keep the diagnostic copy and the original backup until the incident is understood and the recovery is confirmed.
