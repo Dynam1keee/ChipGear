@@ -1,9 +1,7 @@
 name: Deploy
 
-# Runs after every push to main (only if the CI checks pass) and by hand.
+# Deployment is manual; CI runs independently on pushes and pull requests.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 # Two deploys at the same time would fight over the same files.
@@ -17,6 +15,7 @@ jobs:
 
   deploy:
     needs: test
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
     env:
@@ -84,6 +83,75 @@ jobs:
           "$PYTHON" manage.py makemigrations --check --dry-run
           "$PYTHON" -m gunicorn --version
           "$PYTHON" -c 'import django; assert django.get_version() == "6.1.4", django.get_version()'
+          echo "Running database production preflight..."
+          "$PYTHON" - <<'PY'
+          import os
+          import re
+          import sys
+
+          os.environ["DJANGO_SETTINGS_MODULE"] = "site_app.settings"
+
+          def fail(message):
+              print("Database production preflight failed: " + message, file=sys.stderr)
+              raise SystemExit(1)
+
+          try:
+              from django.conf import settings
+              from django.db import connection
+
+              if settings.DEBUG is not False:
+                  fail("DEBUG must be False.")
+              database_engine = getattr(settings, "DB_ENGINE", None)
+              configured_backend = settings.DATABASES["default"]["ENGINE"]
+
+              if database_engine == "sqlite":
+                  if configured_backend != "django.db.backends.sqlite3":
+                      fail("DB_ENGINE=sqlite but the configured backend is not SQLite.")
+                  if connection.vendor != "sqlite":
+                      fail("The active Django database vendor is not SQLite.")
+                  with connection.cursor() as cursor:
+                      cursor.execute("PRAGMA integrity_check")
+                      integrity = cursor.fetchone()[0]
+                  if integrity != "ok":
+                      fail("SQLite integrity check failed.")
+                  print(
+                      "SQLite production preflight passed: DEBUG=False, "
+                      "DB_ENGINE=sqlite, SQLite backend, integrity_check=ok."
+                  )
+              elif database_engine == "oracle":
+                  if configured_backend != "django.db.backends.oracle":
+                      fail("DB_ENGINE=oracle but the configured backend is not Oracle.")
+                  with connection.cursor() as cursor:
+                      cursor.execute(
+                          "SELECT SYS_CONTEXT('USERENV', 'SESSION_USER'), "
+                          "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA'), "
+                          "SYS_CONTEXT('USERENV', 'SERVICE_NAME') FROM DUAL"
+                      )
+                      database_user, current_schema, service_name = cursor.fetchone()
+
+                  if str(database_user).upper() != "CHIPGEAR_APP":
+                      fail("The Oracle session user is not CHIPGEAR_APP.")
+                  if str(current_schema).upper() != "CHIPGEAR_APP":
+                      fail("The Oracle current schema is not CHIPGEAR_APP.")
+                  if not re.search(
+                      r"(?:^|_)chipgear_low(?:\.|$)",
+                      str(service_name).lower(),
+                  ):
+                      fail("The Oracle service is not chipgear_low.")
+                  print(
+                      "Oracle cutover preflight passed: DEBUG=False, DB_ENGINE=oracle, "
+                      "CHIPGEAR_APP, chipgear_low."
+                  )
+              else:
+                  fail("DB_ENGINE must be explicitly set to sqlite or oracle.")
+          except SystemExit:
+              raise
+          except Exception as error:
+              fail(
+                  "Django configuration or selected database check failed "
+                  f"({type(error).__name__})."
+              )
+          PY
           if [ -f db.sqlite3 ]; then
             backup="db.backup-pre-deploy-\$(date +%Y%m%d-%H%M%S)-$DEPLOY_SHA.sqlite3"
             if [ -e "\$backup" ]; then
