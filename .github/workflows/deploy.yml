@@ -1,9 +1,7 @@
 name: Deploy
 
-# Runs after every push to main (only if the CI checks pass) and by hand.
+# Deployment is manual; CI runs independently on pushes and pull requests.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 # Two deploys at the same time would fight over the same files.
