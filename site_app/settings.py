@@ -12,6 +12,7 @@ https://docs.djangoproject.com/en/4.2/ref/settings/
 
 import os
 from pathlib import Path
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -98,7 +99,22 @@ WSGI_APPLICATION = 'site_app.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/4.2/ref/settings/#databases
 
-DB_ENGINE = os.environ.get('DB_ENGINE', 'sqlite').strip().lower()
+DB_ENGINE = os.environ.get('DB_ENGINE')
+
+if DB_ENGINE is None:
+    if DEBUG or os.environ.get('GITHUB_ACTIONS', '').lower() == 'true':
+        DB_ENGINE = 'sqlite'
+    else:
+        raise ImproperlyConfigured(
+            "DB_ENGINE must be set to 'sqlite' or 'oracle' when DEBUG is disabled."
+        )
+else:
+    DB_ENGINE = DB_ENGINE.strip().lower()
+
+if DB_ENGINE not in {'sqlite', 'oracle'}:
+    raise ImproperlyConfigured(
+        f"Invalid DB_ENGINE {DB_ENGINE!r}; expected 'sqlite' or 'oracle'."
+    )
 
 if DB_ENGINE == 'oracle':
     DATABASES = {
