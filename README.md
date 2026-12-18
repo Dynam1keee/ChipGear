@@ -4,6 +4,8 @@
 
 ChipGear is an online store for computer hardware. The backend is a Django REST API. The frontend is a single-page app built with React 19 and TypeScript.
 
+The application supports SQLite and Oracle Database through `python-oracledb`. Production currently uses SQLite. Oracle configuration and SQLite-to-Oracle data transfer have been prepared and tested separately; production has not been switched to Oracle.
+
 **Live Demo:** [Visit ChipGear](http://92.5.126.107/)
 
 **Note:** The website is accessible via HTTP only. Use `http://` instead of `https://`.
@@ -12,7 +14,7 @@ The first version of the site (server-rendered Django templates) is kept in the 
 
 ## Features
 
-- Product catalog with 12 categories, filters (price, manufacturer, specifications), sorting and pagination. Filters are kept in the URL, so every result can be shared.
+- Product catalog with categories, filters (price, manufacturer, specifications), sorting and pagination. Filters are kept in the URL, so every result can be shared.
 - Product search with suggestions while you type.
 - Product page with images, key specifications and a full specification table.
 - "Top sales" on the home page (it appears after enough products have been sold).
@@ -20,7 +22,7 @@ The first version of the site (server-rendered Django templates) is kept in the 
 - Shopping cart for guests and users, with a quick preview in the header.
 - Registration, login and a profile page.
 - Checkout and order history.
-- PC builder: pick parts for each slot, with compatibility checks (socket, memory type and others), then add the whole build to the cart.
+- PC builder: pick parts for each slot, with compatibility checks (socket, memory type, case form factor, cooler support and estimated power), then add the whole build to the cart.
 - Sticky header, responsive layout for phones, page titles for every page.
 - Django administration panel for products, orders and users.
 
@@ -50,12 +52,11 @@ The folder `screenshots/` keeps the interface of the first version of the site.
 
 **Backend**
 
-- Python 3.10 or newer (production runs on Python 3.10)
-- Django 4.2 and Django REST Framework
-- SQLite
+- Python 3.12
+- Django 6.1.4 and Django REST Framework 3.18.3
+- SQLite and Oracle Database support through `oracledb` 26.2.0
 - Pillow
-- django-polymorphic and django-nested-admin (the admin panel)
-- django-debug-toolbar (development)
+- Gunicorn (production WSGI server)
 
 **Frontend**
 
@@ -67,7 +68,7 @@ The folder `screenshots/` keeps the interface of the first version of the site.
 
 **Tooling**
 
-- GitHub Actions: backend tests and the frontend build on every push
+- GitHub Actions: backend tests and the frontend build on pushes and pull requests; the deployment workflow targets `main`
 
 ## Installation and Setup
 
@@ -80,7 +81,7 @@ cd ChipGear
 
 ### 2. Check Python version
 
-**Python 3.10 or newer is required to run this project.** The production server uses Python 3.10.
+Use Python 3.12, which is also the version used by CI and the current production environment.
 
 Check your Python version:
 
@@ -88,21 +89,21 @@ Check your Python version:
 python --version
 ```
 
-Make sure the output shows Python 3.10 or a newer version before proceeding.
+Make sure the output shows Python 3.12 before proceeding.
 
 ### 3. Create a virtual environment
 
 **Windows:**
 
 ```bash
-py -3 -m venv .venv
+py -3.12 -m venv .venv
 .venv\Scripts\activate
 ```
 
 **Linux / macOS:**
 
 ```bash
-python3 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
 ```
 
@@ -129,19 +130,36 @@ Copy the generated key and add the following variables to your `.env` file:
 DJANGO_SECRET_KEY=your-generated-secret-key
 DJANGO_DEBUG=True
 DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1
+DB_ENGINE=sqlite
 ```
 
 Replace `your-generated-secret-key` with the key generated in the previous step.
 
-`DJANGO_SECRET_KEY` is required. `DJANGO_DEBUG` enables development mode, and `DJANGO_ALLOWED_HOSTS` specifies the allowed host names.
+`DJANGO_SECRET_KEY` is required. `DJANGO_DEBUG` enables development mode, `DJANGO_ALLOWED_HOSTS` specifies the allowed host names, and `DB_ENGINE` selects the database backend. Supported values are `sqlite` and `oracle`; use `sqlite` for the local setup below. Local development with `DJANGO_DEBUG=True` defaults to SQLite if `DB_ENGINE` is omitted, but setting it explicitly is recommended. With `DJANGO_DEBUG=False`, `DB_ENGINE` must be set explicitly.
 
 **Note:** `DJANGO_DEBUG=True` is intended for local development only. Do not enable it in a production environment.
 
 The `.env` file should not be committed to the repository.
 
+#### Oracle configuration
+
+To use Oracle instead of SQLite, set `DB_ENGINE=oracle` and provide the connection and Wallet settings:
+
+```env
+DB_ENGINE=oracle
+ORACLE_DSN=chipgear_low
+ORACLE_USER=your_oracle_username
+ORACLE_PASSWORD=your_oracle_password
+ORACLE_CONFIG_DIR=/path/to/wallet
+ORACLE_WALLET_LOCATION=/path/to/wallet
+ORACLE_WALLET_PASSWORD=your_wallet_password
+```
+
+Keep passwords and Wallet files outside Git. `ORACLE_CONFIG_DIR` and `ORACLE_WALLET_LOCATION` must point to the Wallet configuration and files used by your environment. The Oracle backend is available in the code, but production continues to use SQLite until a separately planned data migration and cutover.
+
 ### 6. Apply database migrations
 
-The repository includes an SQLite database (`db.sqlite3`) with the initial product catalog data. You do not need to create or import the database manually.
+Migrations create the database schema. The local SQLite database file (`db.sqlite3`) is a runtime file ignored by Git; a fresh database does not automatically include catalog records.
 
 Run:
 
@@ -161,7 +179,7 @@ http://127.0.0.1:8000/
 
 ## Frontend (React + TypeScript)
 
-The frontend lives in the `frontend/` folder and uses the JSON API under `/api/`. It needs Node.js 20 or newer.
+The frontend lives in the `frontend/` folder and uses the JSON API under `/api/`. Use Node.js 22, the version configured in CI.
 
 Start Django and the frontend in two terminals:
 
@@ -189,14 +207,14 @@ All endpoints are under `/api/`. Authentication uses Django sessions with CSRF p
 
 | Endpoint | Purpose |
 | --- | --- |
-| `categories/`, `filters/` | Categories and filter options |
-| `products/`, `products/<slug>/` | Product list (filters, sorting, pages) and one product |
-| `products/<slug>/related/`, `products/<slug>/view/` | Bought together, and recording a product view |
-| `search-suggestions/`, `top-sales/`, `recently-viewed/` | Search hints, top sales, viewing history |
-| `auth/csrf/`, `me/`, `login/`, `register/`, `logout/` | Accounts |
-| `cart/`, `cart/items/`, `cart/items/<id>/` | Cart |
-| `orders/` | Order history and checkout |
-| `builder/`, `builder/<slot>/`, `builder/<slot>/options/`, `builder/add-to-cart/` | PC builder |
+| `/api/categories/`, `/api/filters/` | Categories and filter options |
+| `/api/products/`, `/api/products/<slug>/` | Product list (filters, sorting, pages) and one product |
+| `/api/products/<slug>/related/`, `/api/products/<slug>/view/` | Bought together and recording a product view |
+| `/api/search-suggestions/`, `/api/top-sales/`, `/api/recently-viewed/` | Search hints, top sales, viewing history |
+| `/api/auth/csrf/`, `/api/auth/me/`, `/api/auth/login/`, `/api/auth/register/`, `/api/auth/logout/` | Accounts |
+| `/api/cart/`, `/api/cart/items/`, `/api/cart/items/<id>/` | Cart |
+| `/api/orders/` | Order history and checkout |
+| `/api/builder/`, `/api/builder/<slot>/`, `/api/builder/<slot>/options/`, `/api/builder/add-to-cart/` | PC builder |
 
 ### Known limitations
 
@@ -212,7 +230,7 @@ Set the same environment variables as for the development server (at least `DJAN
 python manage.py test
 ```
 
-The same tests and the frontend build run in GitHub Actions on every push. A push to `main` also deploys the site; see [deploy/README.md](deploy/README.md).
+The same backend tests and frontend build run in GitHub Actions on pushes and pull requests. The deployment workflow targets `main`; production uses SQLite at present.
 
 ## Administration
 
@@ -226,7 +244,7 @@ Then start the development server and open:
 
 http://127.0.0.1:8000/admin/
 
-**Note:** the SQLite database is committed to the repository. If you create an administrator account to edit products, delete it before you commit `db.sqlite3`, so the password hash does not end up in git.
+The local SQLite database and `.env` file are ignored by Git. Do not commit credentials, Wallet files, or local database files.
 
 ## Static and Media Files
 
@@ -252,13 +270,13 @@ ChipGear/
 ├── frontend/           # React + TypeScript single-page app
 │   └── src/            # pages/, components/, api.ts (requests), queries.ts (TanStack Query)
 │
-├── fixtures/           # Project fixtures
+├── fixtures/goods/import/ # Product catalog JSON data
 ├── media/              # Uploaded media files
 ├── docs/screenshots/   # Screenshots for this README
 ├── screenshots/        # Screenshots of the first version of the site
 │
-├── db.sqlite3          # SQLite database
+├── db.sqlite3          # Local runtime SQLite database (not committed)
 ├── manage.py
 ├── requirements.txt
-└── .env                # Environment variables (not included in repository)
+└── .env                # Local environment variables (not included in repository)
 ```
