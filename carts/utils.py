@@ -42,6 +42,12 @@ def merge_guest_cart(session_key, user):
         user_item = Cart.objects.filter(user=user, product=guest_item.product).first()
 
         if user_item is None:
+            stock = guest_item.product.quantity
+            if stock <= 0:
+                guest_item.delete()
+                continue
+
+            guest_item.quantity = min(guest_item.quantity, stock)
             guest_item.user = user
             guest_item.session_key = None
             guest_item.save()

@@ -153,6 +153,25 @@ class CartMergeTests(AuthApiTestCase):
 
         self.assertEqual(Cart.objects.get().quantity, 5)  # 4 + 2 is more than 5 in stock
 
+    def test_quantity_is_reduced_to_the_stock_on_login(self):
+        for _ in range(3):
+            self.add(self.cpu)
+        Product.objects.filter(pk=self.cpu.pk).update(quantity=2)  # sold in the meantime
+
+        self.login()
+
+        item = Cart.objects.get()
+        self.assertEqual(item.user, self.alice)
+        self.assertEqual(item.quantity, 2)
+
+    def test_item_out_of_stock_is_removed_on_login(self):
+        self.add(self.cpu)
+        Product.objects.filter(pk=self.cpu.pk).update(quantity=0)
+
+        self.login()
+
+        self.assertFalse(Cart.objects.exists())
+
     def test_different_products_are_both_kept(self):
         Cart.objects.create(user=self.alice, product=self.cpu, quantity=1)
         self.add(self.mouse)
@@ -190,6 +209,17 @@ class RegisterTests(AuthApiTestCase):
         self.post_json('api:register', self.registration_data())
 
         self.assertEqual(Cart.objects.get().user, User.objects.get(username='charlie'))
+
+    def test_new_users_cart_is_reduced_to_the_stock(self):
+        for _ in range(3):
+            self.client.post(reverse('api:cart_items'), {'product_id': self.cpu.id})
+        Product.objects.filter(pk=self.cpu.pk).update(quantity=2)
+
+        self.post_json('api:register', self.registration_data())
+
+        item = Cart.objects.get()
+        self.assertEqual(item.user, User.objects.get(username='charlie'))
+        self.assertEqual(item.quantity, 2)
 
     def test_wrong_data_is_rejected(self):
         cases = [
