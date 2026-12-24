@@ -28,8 +28,9 @@ def parse_positive_int(value):
 def merge_guest_cart(session_key, user):
     """
     Move the items of a guest cart (found by its session key) to the user.
-    If the user already has the same product, the quantities are added, but
-    never above the stock.
+    If the user already has the same product, the quantities are added.
+    A moved or merged quantity is never above the stock, and the product
+    is removed from both carts if it is out of stock.
     """
     if not session_key:
         return
@@ -40,21 +41,21 @@ def merge_guest_cart(session_key, user):
 
     for guest_item in guest_items:
         user_item = Cart.objects.filter(user=user, product=guest_item.product).first()
+        stock = guest_item.product.quantity
+
+        if stock <= 0:
+            if user_item is not None:
+                user_item.delete()
+            guest_item.delete()
+            continue
 
         if user_item is None:
-            stock = guest_item.product.quantity
-            if stock <= 0:
-                guest_item.delete()
-                continue
-
             guest_item.quantity = min(guest_item.quantity, stock)
             guest_item.user = user
             guest_item.session_key = None
             guest_item.save()
             continue
 
-        wanted = user_item.quantity + guest_item.quantity
-        # max(): never make the quantity of the user's own item smaller
-        user_item.quantity = max(user_item.quantity, min(wanted, guest_item.product.quantity))
+        user_item.quantity = min(user_item.quantity + guest_item.quantity, stock)
         user_item.save()
         guest_item.delete()
