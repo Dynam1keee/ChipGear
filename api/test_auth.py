@@ -153,6 +153,28 @@ class CartMergeTests(AuthApiTestCase):
 
         self.assertEqual(Cart.objects.get().quantity, 5)  # 4 + 2 is more than 5 in stock
 
+    def test_users_own_quantity_is_reduced_to_the_stock(self):
+        Cart.objects.create(user=self.alice, product=self.cpu, quantity=4)
+        self.add(self.cpu)
+        Product.objects.filter(pk=self.cpu.pk).update(quantity=2)  # less than the user already has
+
+        self.login()
+
+        item = Cart.objects.get()
+        self.assertEqual(item.user, self.alice)
+        self.assertEqual(item.quantity, 2)
+
+    def test_users_item_out_of_stock_is_removed(self):
+        Cart.objects.create(user=self.alice, product=self.cpu, quantity=4)
+        Cart.objects.create(user=self.alice, product=self.mouse, quantity=1)
+        self.add(self.cpu)
+        Product.objects.filter(pk=self.cpu.pk).update(quantity=0)
+
+        self.login()
+
+        item = Cart.objects.get()  # only the other product is left
+        self.assertEqual((item.user, item.product, item.quantity), (self.alice, self.mouse, 1))
+
     def test_quantity_is_reduced_to_the_stock_on_login(self):
         for _ in range(3):
             self.add(self.cpu)
