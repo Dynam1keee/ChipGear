@@ -102,14 +102,14 @@ class BuildSlotView(APIView):
             raise serializers.ValidationError({'non_field_errors': reasons})
 
         setattr(build, slot, part)
-        build.save()
+        build.save(update_fields=[slot])
         return build_response(build)
 
     def delete(self, request, slot):
         model_of(slot)  # 404 for an unknown slot
         build = get_build(request.user)
         setattr(build, slot, None)
-        build.save()
+        build.save(update_fields=[slot])
         return build_response(build)
 
 

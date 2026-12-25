@@ -1473,6 +1473,934 @@ def cleanup_concurrency_probe_row(
             )
 
 
+def run_concurrent_oversell_test(connection: Any, tag: str) -> None:
+    """Verify two concurrent POST /api/orders/ requests cannot oversell stock=1."""
+    from decimal import Decimal
+    from django.contrib.auth import get_user_model
+    from django.contrib.sessions.models import Session
+    from django.db import connections
+    from django.test import Client
+    from carts.models import Cart
+    from goods.models import Category, Product
+    from orders.models import Order, OrderItem
+
+    User = get_user_model()
+    category = None
+    product = None
+    user_a = None
+    user_b = None
+    barrier = threading.Barrier(2, timeout=15)
+    results: dict[str, dict[str, Any]] = {}
+    session_keys: list[str] = []
+
+    def place_order(label: str, user: Any) -> None:
+        try:
+            client = Client()
+            client.force_login(user)
+            if client.session.session_key:
+                session_keys.append(client.session.session_key)
+            csrf = _csrf_token(client)
+            barrier.wait()
+            resp = client.post(
+                "/api/orders/",
+                data=json.dumps({
+                    "phone_number": "0501234567",
+                    "requires_delivery": False,
+                    "delivery_address": "",
+                    "payment_on_get": True,
+                }),
+                content_type="application/json",
+                HTTP_HOST="localhost",
+                HTTP_X_CSRFTOKEN=csrf,
+            )
+            results[label] = {"status": resp.status_code, "body": resp.content.decode("utf-8", errors="replace")[:200]}
+        except BaseException as exc:
+            results[label] = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+        finally:
+            connections.close_all()
+
+    try:
+        user_a = User.objects.create_user(username=f"oracle_it_ov_a_{tag}", password="TestPassword123!")
+        user_b = User.objects.create_user(username=f"oracle_it_ov_b_{tag}", password="TestPassword123!")
+        category = Category.objects.create(
+            name=f"Oracle IT oversell {tag}",
+            slug=f"oracle-it-oversell-{tag}",
+            model_name="Product",
+        )
+        product = Product.objects.create(
+            name=f"Oracle IT oversell prod {tag}",
+            slug=f"oracle-it-oversell-prod-{tag}",
+            manufacturer="OracleIT",
+            price=Decimal("100.00"),
+            quantity=1,
+            category=category,
+        )
+        Cart.objects.create(user=user_a, product=product, quantity=1)
+        Cart.objects.create(user=user_b, product=product, quantity=1)
+
+        t_a = threading.Thread(target=place_order, args=("A", user_a), daemon=True)
+        t_b = threading.Thread(target=place_order, args=("B", user_b), daemon=True)
+        t_a.start()
+        t_b.start()
+        t_a.join(timeout=CONNECTION_JOIN_TIMEOUT_SECONDS)
+        t_b.join(timeout=CONNECTION_JOIN_TIMEOUT_SECONDS)
+
+        if t_a.is_alive() or t_b.is_alive():
+            raise RuntimeError("Concurrent oversell worker thread did not finish within timeout.")
+
+        for label in ("A", "B"):
+            if "error" in results.get(label, {}):
+                raise RuntimeError(f"Concurrent oversell worker {label} failed: {results[label]['error']}")
+
+        statuses = sorted([results["A"]["status"], results["B"]["status"]])
+        if statuses != [201, 400]:
+            raise RuntimeError(f"Expected [201, 400] for concurrent oversell, got {statuses}: {results}")
+
+        product.refresh_from_db()
+        if product.quantity != 0:
+            raise RuntimeError(f"Expected product.quantity == 0 after concurrent oversell, got {product.quantity}")
+
+        order_cnt = Order.objects.filter(user_id__in=[user_a.pk, user_b.pk]).count()
+        item_cnt = OrderItem.objects.filter(product_id=product.pk).count()
+        if order_cnt != 1 or item_cnt != 1:
+            raise RuntimeError(f"Expected 1 Order and 1 OrderItem, got order_cnt={order_cnt}, item_cnt={item_cnt}")
+
+        print(f"Concurrent oversell test passed: A={results['A']['status']}, B={results['B']['status']}, final_stock=0.")
+    finally:
+        if product is not None:
+            OrderItem.objects.filter(product_id=product.pk).delete()
+        user_ids = [u.pk for u in (user_a, user_b) if u is not None]
+        if user_ids:
+            Order.objects.filter(user_id__in=user_ids).delete()
+            Cart.objects.filter(user_id__in=user_ids).delete()
+        if product is not None:
+            Product.objects.filter(pk=product.pk).delete()
+        if category is not None:
+            Category.objects.filter(pk=category.pk).delete()
+        if user_ids:
+            User.objects.filter(pk__in=user_ids).delete()
+        if session_keys:
+            Session.objects.filter(session_key__in=session_keys).delete()
+
+
+def run_concurrent_builder_init_test(connection: Any, tag: str) -> None:
+    """Verify two concurrent GET /api/builder/ requests initialize exactly one Build."""
+    from django.contrib.auth import get_user_model
+    from django.contrib.sessions.models import Session
+    from django.db import connections
+    from django.test import Client
+    from builder.models import Build
+
+    User = get_user_model()
+    user = None
+    session_keys: list[str] = []
+    barrier = threading.Barrier(2, timeout=15)
+    results: dict[str, dict[str, Any]] = {}
+
+    def worker(label: str) -> None:
+        try:
+            client = Client()
+            client.force_login(user)
+            if client.session.session_key:
+                session_keys.append(client.session.session_key)
+            barrier.wait()
+            resp = client.get("/api/builder/", HTTP_HOST="localhost")
+            results[label] = {
+                "status": resp.status_code,
+                "data": resp.json() if resp.status_code == 200 else None,
+            }
+        except BaseException as exc:
+            results[label] = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+        finally:
+            connections.close_all()
+
+    try:
+        user = User.objects.create_user(username=f"oracle_it_bi_{tag}", password="TestPassword123!")
+        if Build.objects.filter(user=user).count() != 0:
+            raise RuntimeError("Expected 0 Builds before concurrent init test.")
+
+        t_a = threading.Thread(target=worker, args=("A",), daemon=True)
+        t_b = threading.Thread(target=worker, args=("B",), daemon=True)
+        t_a.start()
+        t_b.start()
+        t_a.join(timeout=CONNECTION_JOIN_TIMEOUT_SECONDS)
+        t_b.join(timeout=CONNECTION_JOIN_TIMEOUT_SECONDS)
+        if t_a.is_alive() or t_b.is_alive():
+            raise RuntimeError("Concurrent builder init worker thread did not finish within timeout.")
+
+        for label in ("A", "B"):
+            if "error" in results.get(label, {}):
+                raise RuntimeError(f"Concurrent builder init worker {label} failed: {results[label]['error']}")
+
+        if results["A"]["status"] != 200 or results["B"]["status"] != 200:
+            raise RuntimeError(f"Expected both 200 for GET /api/builder/, got {results}")
+
+        build_cnt = Build.objects.filter(user=user).count()
+        if build_cnt != 1:
+            raise RuntimeError(f"Expected exactly 1 Build after concurrent init, got {build_cnt}")
+
+        print(f"Concurrent builder init test passed: A=200, B=200, builds=0->1.")
+    finally:
+        if user is not None:
+            Build.objects.filter(user=user).delete()
+            User.objects.filter(pk=user.pk).delete()
+        if session_keys:
+            Session.objects.filter(session_key__in=session_keys).delete()
+
+
+def run_concurrent_builder_update_test(connection: Any, tag: str) -> None:
+    """Verify two concurrent PUT /api/builder/<slot>/ requests keep Build consistent."""
+    from decimal import Decimal
+    from django.contrib.auth import get_user_model
+    from django.contrib.sessions.models import Session
+    from django.db import connections
+    from django.test import Client
+    from builder.models import Build
+    from goods.models import Category, CPU, Case
+
+    User = get_user_model()
+    user = None
+    build = None
+    cat_cpu = None
+    cat_case = None
+    cpu_1 = None
+    cpu_2 = None
+    case_1 = None
+    session_keys: list[str] = []
+
+    def run_pair(slot_a: str, prod_a: int, slot_b: str, prod_b: int) -> dict[str, dict[str, Any]]:
+        from unittest.mock import patch
+
+        barrier = threading.Barrier(2, timeout=15)
+        save_barrier = threading.Barrier(2, timeout=15)
+        pair_results: dict[str, dict[str, Any]] = {}
+        orig_save = Build.save
+
+        def synced_save(self_build: Any, *args: Any, **kwargs: Any) -> Any:
+            save_barrier.wait()
+            return orig_save(self_build, *args, **kwargs)
+
+        def worker(label: str, slot: str, product_id: int) -> None:
+            try:
+                client = Client()
+                client.force_login(user)
+                if client.session.session_key:
+                    session_keys.append(client.session.session_key)
+                csrf = _csrf_token(client)
+                barrier.wait()
+                resp = client.put(
+                    f"/api/builder/{slot}/",
+                    data=json.dumps({"product_id": product_id}),
+                    content_type="application/json",
+                    HTTP_HOST="localhost",
+                    HTTP_X_CSRFTOKEN=csrf,
+                )
+                pair_results[label] = {"status": resp.status_code}
+            except BaseException as exc:
+                pair_results[label] = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+            finally:
+                connections.close_all()
+
+        with patch.object(Build, "save", autospec=True, side_effect=synced_save):
+            t_a = threading.Thread(target=worker, args=("A", slot_a, prod_a), daemon=True)
+            t_b = threading.Thread(target=worker, args=("B", slot_b, prod_b), daemon=True)
+            t_a.start()
+            t_b.start()
+            t_a.join(timeout=CONNECTION_JOIN_TIMEOUT_SECONDS)
+            t_b.join(timeout=CONNECTION_JOIN_TIMEOUT_SECONDS)
+        if t_a.is_alive() or t_b.is_alive():
+            raise RuntimeError("Concurrent builder update worker thread did not finish within timeout.")
+        for label in ("A", "B"):
+            if "error" in pair_results.get(label, {}):
+                raise RuntimeError(f"Concurrent builder update worker {label} failed: {pair_results[label]['error']}")
+        return pair_results
+
+    try:
+        user = User.objects.create_user(username=f"oracle_it_bu_{tag}", password="TestPassword123!")
+        build = Build.objects.create(user=user)
+        cat_cpu = Category.objects.create(
+            name=f"Oracle IT bu cpu {tag}",
+            slug=f"oracle-it-bu-cpu-{tag}",
+            model_name="CPU",
+        )
+        cat_case = Category.objects.create(
+            name=f"Oracle IT bu case {tag}",
+            slug=f"oracle-it-bu-case-{tag}",
+            model_name="case",
+        )
+        cpu_1 = CPU.objects.create(
+            name=f"Oracle IT bu cpu1 {tag}",
+            slug=f"oracle-it-bu-cpu1-{tag}",
+            manufacturer="AMD",
+            price=Decimal("300.00"),
+            quantity=5,
+            category=cat_cpu,
+            socket="AM5",
+            cores=6,
+            threads=12,
+            base_clock=Decimal("3.70"),
+            boost_clock=Decimal("4.60"),
+            cache="32MB",
+            lithography="5nm",
+            thermal_design_power=65,
+            integrated_graphics=True,
+            hyperthreading=True,
+        )
+        cpu_2 = CPU.objects.create(
+            name=f"Oracle IT bu cpu2 {tag}",
+            slug=f"oracle-it-bu-cpu2-{tag}",
+            manufacturer="AMD",
+            price=Decimal("400.00"),
+            quantity=5,
+            category=cat_cpu,
+            socket="AM5",
+            cores=8,
+            threads=16,
+            base_clock=Decimal("4.20"),
+            boost_clock=Decimal("5.00"),
+            cache="32MB",
+            lithography="5nm",
+            thermal_design_power=105,
+            integrated_graphics=True,
+            hyperthreading=True,
+        )
+        case_1 = Case.objects.create(
+            name=f"Oracle IT bu case1 {tag}",
+            slug=f"oracle-it-bu-case1-{tag}",
+            manufacturer="Fractal",
+            price=Decimal("120.00"),
+            quantity=5,
+            category=cat_case,
+            form_factor="ATX",
+            material="Steel",
+            front_panel_ports="USB 3.0",
+            drive_bays=2,
+            expansion_slots=7,
+            cooling_system="3x120mm",
+            side_panel_window=True,
+            rgb_lighting=False,
+            dimensions="400x200x450",
+            weight=Decimal("7.50"),
+        )
+
+        # Scenario 1: different slots (cpu and case) concurrently — both must be preserved
+        res1 = run_pair("cpu", cpu_1.pk, "case", case_1.pk)
+        if res1["A"]["status"] != 200 or res1["B"]["status"] != 200:
+            raise RuntimeError(f"Expected both 200 for different slots, got {res1}")
+        build.refresh_from_db()
+        if build.cpu_id != cpu_1.pk or build.case_id != case_1.pk:
+            raise RuntimeError(
+                f"Lost update detected after S1: expected (cpu={cpu_1.pk}, case={case_1.pk}), "
+                f"got (cpu={build.cpu_id}, case={build.case_id})"
+            )
+        s1_state = (build.cpu_id, build.case_id)
+
+        # Scenario 2: same slot (cpu) with two valid CPUs concurrently
+        res2 = run_pair("cpu", cpu_1.pk, "cpu", cpu_2.pk)
+        if res2["A"]["status"] != 200 or res2["B"]["status"] != 200:
+            raise RuntimeError(f"Expected both 200 for same slot, got {res2}")
+        build.refresh_from_db()
+        if build.cpu_id not in (cpu_1.pk, cpu_2.pk):
+            raise RuntimeError(f"Unexpected cpu_id after S2: {build.cpu_id}")
+
+        print(
+            f"Concurrent builder update test passed: S1=(200,200)->{s1_state}, "
+            f"S2=(200,200)->cpu={build.cpu_id}."
+        )
+    finally:
+        if build is not None:
+            Build.objects.filter(pk=build.pk).delete()
+        cpu_ids = [c.pk for c in (cpu_1, cpu_2) if c is not None]
+        if cpu_ids:
+            CPU.objects.filter(pk__in=cpu_ids).delete()
+        if case_1 is not None:
+            Case.objects.filter(pk=case_1.pk).delete()
+        cat_ids = [c.pk for c in (cat_cpu, cat_case) if c is not None]
+        if cat_ids:
+            Category.objects.filter(pk__in=cat_ids).delete()
+        if user is not None:
+            User.objects.filter(pk=user.pk).delete()
+        if session_keys:
+            Session.objects.filter(session_key__in=session_keys).delete()
+
+
+def run_concurrent_builder_init_test(connection: Any, tag: str) -> None:
+    """Verify two concurrent GET /api/builder/ requests initialize exactly one Build."""
+    from django.contrib.auth import get_user_model
+    from django.contrib.sessions.models import Session
+    from django.db import connections
+    from django.test import Client
+    from builder.models import Build
+
+    User = get_user_model()
+    user = None
+    session_keys: list[str] = []
+    barrier = threading.Barrier(2, timeout=15)
+    results: dict[str, dict[str, Any]] = {}
+
+    def worker(label: str) -> None:
+        try:
+            client = Client()
+            client.force_login(user)
+            if client.session.session_key:
+                session_keys.append(client.session.session_key)
+            barrier.wait()
+            resp = client.get("/api/builder/", HTTP_HOST="localhost")
+            results[label] = {
+                "status": resp.status_code,
+                "data": resp.json() if resp.status_code == 200 else None,
+            }
+        except BaseException as exc:
+            results[label] = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+        finally:
+            connections.close_all()
+
+    try:
+        user = User.objects.create_user(username=f"oracle_it_bi_{tag}", password="TestPassword123!")
+        if Build.objects.filter(user=user).count() != 0:
+            raise RuntimeError("Expected 0 Builds before concurrent init test.")
+
+        t_a = threading.Thread(target=worker, args=("A",), daemon=True)
+        t_b = threading.Thread(target=worker, args=("B",), daemon=True)
+        t_a.start()
+        t_b.start()
+        t_a.join(timeout=CONNECTION_JOIN_TIMEOUT_SECONDS)
+        t_b.join(timeout=CONNECTION_JOIN_TIMEOUT_SECONDS)
+        if t_a.is_alive() or t_b.is_alive():
+            raise RuntimeError("Concurrent builder init worker thread did not finish within timeout.")
+
+        for label in ("A", "B"):
+            if "error" in results.get(label, {}):
+                raise RuntimeError(f"Concurrent builder init worker {label} failed: {results[label]['error']}")
+
+        if results["A"]["status"] != 200 or results["B"]["status"] != 200:
+            raise RuntimeError(f"Expected both 200 for GET /api/builder/, got {results}")
+
+        build_cnt = Build.objects.filter(user=user).count()
+        if build_cnt != 1:
+            raise RuntimeError(f"Expected exactly 1 Build after concurrent init, got {build_cnt}")
+
+        print(f"Concurrent builder init test passed: A=200, B=200, builds=0->1.")
+    finally:
+        if user is not None:
+            Build.objects.filter(user=user).delete()
+            User.objects.filter(pk=user.pk).delete()
+        if session_keys:
+            Session.objects.filter(session_key__in=session_keys).delete()
+
+
+def run_multi_item_oversell_rollback_test(connection: Any, tag: str) -> None:
+    """Verify POST /api/orders/ rolls back a multi-item order when one item lacks stock."""
+    from decimal import Decimal
+    from django.contrib.auth import get_user_model
+    from django.contrib.sessions.models import Session
+    from django.test import Client
+    from carts.models import Cart
+    from goods.models import Category, Product
+    from orders.models import Order, OrderItem
+
+    User = get_user_model()
+    user = None
+    category = None
+    product_1 = None
+    product_2 = None
+    session_key = None
+
+    try:
+        user = User.objects.create_user(username=f"oracle_it_mo_{tag}", password="TestPassword123!")
+        category = Category.objects.create(
+            name=f"Oracle IT multi oversell {tag}",
+            slug=f"oracle-it-multi-oversell-{tag}",
+            model_name="Product",
+        )
+        product_1 = Product.objects.create(
+            name=f"Oracle IT mo prod1 {tag}",
+            slug=f"oracle-it-mo-prod1-{tag}",
+            manufacturer="OracleIT",
+            price=Decimal("100.00"),
+            quantity=5,
+            category=category,
+        )
+        product_2 = Product.objects.create(
+            name=f"Oracle IT mo prod2 {tag}",
+            slug=f"oracle-it-mo-prod2-{tag}",
+            manufacturer="OracleIT",
+            price=Decimal("200.00"),
+            quantity=1,
+            category=category,
+        )
+        Cart.objects.create(user=user, product=product_1, quantity=2)
+        Cart.objects.create(user=user, product=product_2, quantity=2)
+
+        client = Client()
+        client.force_login(user)
+        session_key = client.session.session_key
+        csrf = _csrf_token(client)
+        resp = client.post(
+            "/api/orders/",
+            data=json.dumps({
+                "phone_number": "0501234567",
+                "requires_delivery": False,
+                "delivery_address": "",
+                "payment_on_get": True,
+            }),
+            content_type="application/json",
+            HTTP_HOST="localhost",
+            HTTP_X_CSRFTOKEN=csrf,
+        )
+        body_text = resp.content.decode("utf-8", errors="replace")
+        if resp.status_code != 400 or "Not enough" not in body_text:
+            raise RuntimeError(f"Expected 400 with 'Not enough', got {resp.status_code}: {body_text[:200]}")
+
+        order_cnt = Order.objects.filter(user=user).count()
+        item_cnt = OrderItem.objects.filter(product_id__in=[product_1.pk, product_2.pk]).count()
+        cart_cnt = Cart.objects.filter(user=user).count()
+        product_1.refresh_from_db()
+        product_2.refresh_from_db()
+
+        if order_cnt != 0 or item_cnt != 0:
+            raise RuntimeError(f"Partial order leaked after rollback: order_cnt={order_cnt}, item_cnt={item_cnt}")
+        if product_1.quantity != 5 or product_2.quantity != 1:
+            raise RuntimeError(f"Stock mutated after rollback: p1={product_1.quantity}, p2={product_2.quantity}")
+        if cart_cnt != 2:
+            raise RuntimeError(f"Cart mutated after rollback: cart_cnt={cart_cnt}")
+
+        print(
+            f"Multi-item oversell rollback test passed: status={resp.status_code}, "
+            f"p1_stock=5->5, p2_stock=1->1, cart=2->2, orders=0, items=0."
+        )
+    finally:
+        if user is not None:
+            Cart.objects.filter(user=user).delete()
+        if product_1 is not None or product_2 is not None:
+            pids = [p.pk for p in (product_1, product_2) if p is not None]
+            OrderItem.objects.filter(product_id__in=pids).delete()
+            Product.objects.filter(pk__in=pids).delete()
+        if user is not None:
+            Order.objects.filter(user=user).delete()
+            User.objects.filter(pk=user.pk).delete()
+        if category is not None:
+            Category.objects.filter(pk=category.pk).delete()
+        if session_key:
+            Session.objects.filter(session_key=session_key).delete()
+
+
+def run_concurrent_cart_update_test(connection: Any, tag: str) -> None:
+    """Verify two concurrent PATCH /api/cart/items/<id>/ requests preserve valid quantity and stock bounds."""
+    from decimal import Decimal
+    from django.contrib.auth import get_user_model
+    from django.contrib.sessions.models import Session
+    from django.db import connections
+    from django.test import Client
+    from carts.models import Cart
+    from goods.models import Category, Product
+
+    User = get_user_model()
+    user = None
+    category = None
+    product = None
+    cart_item = None
+    session_keys: list[str] = []
+
+    def run_pair(qty_a: int, qty_b: int) -> dict[str, dict[str, Any]]:
+        barrier = threading.Barrier(2, timeout=15)
+        pair_results: dict[str, dict[str, Any]] = {}
+
+        def worker(label: str, qty: int) -> None:
+            try:
+                client = Client()
+                client.force_login(user)
+                if client.session.session_key:
+                    session_keys.append(client.session.session_key)
+                csrf = _csrf_token(client)
+                barrier.wait()
+                resp = client.patch(
+                    f"/api/cart/items/{cart_item.pk}/",
+                    data=json.dumps({"quantity": qty}),
+                    content_type="application/json",
+                    HTTP_HOST="localhost",
+                    HTTP_X_CSRFTOKEN=csrf,
+                )
+                pair_results[label] = {"status": resp.status_code}
+            except BaseException as exc:
+                pair_results[label] = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+            finally:
+                connections.close_all()
+
+        t_a = threading.Thread(target=worker, args=("A", qty_a), daemon=True)
+        t_b = threading.Thread(target=worker, args=("B", qty_b), daemon=True)
+        t_a.start()
+        t_b.start()
+        t_a.join(timeout=CONNECTION_JOIN_TIMEOUT_SECONDS)
+        t_b.join(timeout=CONNECTION_JOIN_TIMEOUT_SECONDS)
+        if t_a.is_alive() or t_b.is_alive():
+            raise RuntimeError("Concurrent cart update worker thread did not finish within timeout.")
+        for label in ("A", "B"):
+            if "error" in pair_results.get(label, {}):
+                raise RuntimeError(f"Concurrent cart update worker {label} failed: {pair_results[label]['error']}")
+        return pair_results
+
+    try:
+        user = User.objects.create_user(username=f"oracle_it_cu_{tag}", password="TestPassword123!")
+        category = Category.objects.create(
+            name=f"Oracle IT cart update {tag}",
+            slug=f"oracle-it-cart-update-{tag}",
+            model_name="Product",
+        )
+        product = Product.objects.create(
+            name=f"Oracle IT cu prod {tag}",
+            slug=f"oracle-it-cu-prod-{tag}",
+            manufacturer="OracleIT",
+            price=Decimal("100.00"),
+            quantity=5,
+            category=category,
+        )
+        cart_item = Cart.objects.create(user=user, product=product, quantity=1)
+
+        # Scenario 1: two valid absolute updates (2 and 3)
+        res1 = run_pair(2, 3)
+        if res1["A"]["status"] != 200 or res1["B"]["status"] != 200:
+            raise RuntimeError(f"Expected both 200 for valid cart updates, got {res1}")
+        cart_item.refresh_from_db()
+        if cart_item.quantity not in (2, 3):
+            raise RuntimeError(f"Unexpected cart quantity after valid concurrent updates: {cart_item.quantity}")
+        qty_after_s1 = cart_item.quantity
+
+        # Scenario 2: one valid (4) and one over-stock (6 > stock=5)
+        res2 = run_pair(4, 6)
+        if res2["A"]["status"] != 200 or res2["B"]["status"] != 400:
+            raise RuntimeError(f"Expected A=200, B=400 for over-stock concurrent update, got {res2}")
+        cart_item.refresh_from_db()
+        product.refresh_from_db()
+        if cart_item.quantity != 4 or product.quantity != 5:
+            raise RuntimeError(
+                f"Expected cart_item.quantity=4 and product.quantity=5, "
+                f"got cart={cart_item.quantity}, stock={product.quantity}"
+            )
+
+        print(
+            f"Concurrent cart update test passed: S1=(200,200)->qty={qty_after_s1}, "
+            f"S2=(200,400)->qty=4, stock=5->5."
+        )
+    finally:
+        if user is not None:
+            Cart.objects.filter(user=user).delete()
+        if product is not None:
+            Product.objects.filter(pk=product.pk).delete()
+        if category is not None:
+            Category.objects.filter(pk=category.pk).delete()
+        if user is not None:
+            User.objects.filter(pk=user.pk).delete()
+        if session_keys:
+            Session.objects.filter(session_key__in=session_keys).delete()
+
+
+def run_concurrent_builder_init_test(connection: Any, tag: str) -> None:
+    """Verify two concurrent GET /api/builder/ requests initialize exactly one Build."""
+    from django.contrib.auth import get_user_model
+    from django.contrib.sessions.models import Session
+    from django.db import connections
+    from django.test import Client
+    from builder.models import Build
+
+    User = get_user_model()
+    user = None
+    session_keys: list[str] = []
+    barrier = threading.Barrier(2, timeout=15)
+    results: dict[str, dict[str, Any]] = {}
+
+    def worker(label: str) -> None:
+        try:
+            client = Client()
+            client.force_login(user)
+            if client.session.session_key:
+                session_keys.append(client.session.session_key)
+            barrier.wait()
+            resp = client.get("/api/builder/", HTTP_HOST="localhost")
+            results[label] = {
+                "status": resp.status_code,
+                "data": resp.json() if resp.status_code == 200 else None,
+            }
+        except BaseException as exc:
+            results[label] = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+        finally:
+            connections.close_all()
+
+    try:
+        user = User.objects.create_user(username=f"oracle_it_bi_{tag}", password="TestPassword123!")
+        if Build.objects.filter(user=user).count() != 0:
+            raise RuntimeError("Expected 0 Builds before concurrent init test.")
+
+        t_a = threading.Thread(target=worker, args=("A",), daemon=True)
+        t_b = threading.Thread(target=worker, args=("B",), daemon=True)
+        t_a.start()
+        t_b.start()
+        t_a.join(timeout=CONNECTION_JOIN_TIMEOUT_SECONDS)
+        t_b.join(timeout=CONNECTION_JOIN_TIMEOUT_SECONDS)
+        if t_a.is_alive() or t_b.is_alive():
+            raise RuntimeError("Concurrent builder init worker thread did not finish within timeout.")
+
+        for label in ("A", "B"):
+            if "error" in results.get(label, {}):
+                raise RuntimeError(f"Concurrent builder init worker {label} failed: {results[label]['error']}")
+
+        if results["A"]["status"] != 200 or results["B"]["status"] != 200:
+            raise RuntimeError(f"Expected both 200 for GET /api/builder/, got {results}")
+
+        build_cnt = Build.objects.filter(user=user).count()
+        if build_cnt != 1:
+            raise RuntimeError(f"Expected exactly 1 Build after concurrent init, got {build_cnt}")
+
+        print(f"Concurrent builder init test passed: A=200, B=200, builds=0->1.")
+    finally:
+        if user is not None:
+            Build.objects.filter(user=user).delete()
+            User.objects.filter(pk=user.pk).delete()
+        if session_keys:
+            Session.objects.filter(session_key__in=session_keys).delete()
+
+
+def run_concurrent_builder_update_test(connection: Any, tag: str) -> None:
+    """Verify two concurrent PUT /api/builder/<slot>/ requests keep Build consistent."""
+    from decimal import Decimal
+    from django.contrib.auth import get_user_model
+    from django.contrib.sessions.models import Session
+    from django.db import connections
+    from django.test import Client
+    from builder.models import Build
+    from goods.models import Category, CPU, Case
+
+    User = get_user_model()
+    user = None
+    build = None
+    cat_cpu = None
+    cat_case = None
+    cpu_1 = None
+    cpu_2 = None
+    case_1 = None
+    session_keys: list[str] = []
+
+    def run_pair(slot_a: str, prod_a: int, slot_b: str, prod_b: int) -> dict[str, dict[str, Any]]:
+        from unittest.mock import patch
+
+        barrier = threading.Barrier(2, timeout=15)
+        save_barrier = threading.Barrier(2, timeout=15)
+        pair_results: dict[str, dict[str, Any]] = {}
+        orig_save = Build.save
+
+        def synced_save(self_build: Any, *args: Any, **kwargs: Any) -> Any:
+            save_barrier.wait()
+            return orig_save(self_build, *args, **kwargs)
+
+        def worker(label: str, slot: str, product_id: int) -> None:
+            try:
+                client = Client()
+                client.force_login(user)
+                if client.session.session_key:
+                    session_keys.append(client.session.session_key)
+                csrf = _csrf_token(client)
+                barrier.wait()
+                resp = client.put(
+                    f"/api/builder/{slot}/",
+                    data=json.dumps({"product_id": product_id}),
+                    content_type="application/json",
+                    HTTP_HOST="localhost",
+                    HTTP_X_CSRFTOKEN=csrf,
+                )
+                pair_results[label] = {"status": resp.status_code}
+            except BaseException as exc:
+                pair_results[label] = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+            finally:
+                connections.close_all()
+
+        with patch.object(Build, "save", autospec=True, side_effect=synced_save):
+            t_a = threading.Thread(target=worker, args=("A", slot_a, prod_a), daemon=True)
+            t_b = threading.Thread(target=worker, args=("B", slot_b, prod_b), daemon=True)
+            t_a.start()
+            t_b.start()
+            t_a.join(timeout=CONNECTION_JOIN_TIMEOUT_SECONDS)
+            t_b.join(timeout=CONNECTION_JOIN_TIMEOUT_SECONDS)
+        if t_a.is_alive() or t_b.is_alive():
+            raise RuntimeError("Concurrent builder update worker thread did not finish within timeout.")
+        for label in ("A", "B"):
+            if "error" in pair_results.get(label, {}):
+                raise RuntimeError(f"Concurrent builder update worker {label} failed: {pair_results[label]['error']}")
+        return pair_results
+
+    try:
+        user = User.objects.create_user(username=f"oracle_it_bu_{tag}", password="TestPassword123!")
+        build = Build.objects.create(user=user)
+        cat_cpu = Category.objects.create(
+            name=f"Oracle IT bu cpu {tag}",
+            slug=f"oracle-it-bu-cpu-{tag}",
+            model_name="CPU",
+        )
+        cat_case = Category.objects.create(
+            name=f"Oracle IT bu case {tag}",
+            slug=f"oracle-it-bu-case-{tag}",
+            model_name="case",
+        )
+        cpu_1 = CPU.objects.create(
+            name=f"Oracle IT bu cpu1 {tag}",
+            slug=f"oracle-it-bu-cpu1-{tag}",
+            manufacturer="AMD",
+            price=Decimal("300.00"),
+            quantity=5,
+            category=cat_cpu,
+            socket="AM5",
+            cores=6,
+            threads=12,
+            base_clock=Decimal("3.70"),
+            boost_clock=Decimal("4.60"),
+            cache="32MB",
+            lithography="5nm",
+            thermal_design_power=65,
+            integrated_graphics=True,
+            hyperthreading=True,
+        )
+        cpu_2 = CPU.objects.create(
+            name=f"Oracle IT bu cpu2 {tag}",
+            slug=f"oracle-it-bu-cpu2-{tag}",
+            manufacturer="AMD",
+            price=Decimal("400.00"),
+            quantity=5,
+            category=cat_cpu,
+            socket="AM5",
+            cores=8,
+            threads=16,
+            base_clock=Decimal("4.20"),
+            boost_clock=Decimal("5.00"),
+            cache="32MB",
+            lithography="5nm",
+            thermal_design_power=105,
+            integrated_graphics=True,
+            hyperthreading=True,
+        )
+        case_1 = Case.objects.create(
+            name=f"Oracle IT bu case1 {tag}",
+            slug=f"oracle-it-bu-case1-{tag}",
+            manufacturer="Fractal",
+            price=Decimal("120.00"),
+            quantity=5,
+            category=cat_case,
+            form_factor="ATX",
+            material="Steel",
+            front_panel_ports="USB 3.0",
+            drive_bays=2,
+            expansion_slots=7,
+            cooling_system="3x120mm",
+            side_panel_window=True,
+            rgb_lighting=False,
+            dimensions="400x200x450",
+            weight=Decimal("7.50"),
+        )
+
+        # Scenario 1: different slots (cpu and case) concurrently — both must be preserved
+        res1 = run_pair("cpu", cpu_1.pk, "case", case_1.pk)
+        if res1["A"]["status"] != 200 or res1["B"]["status"] != 200:
+            raise RuntimeError(f"Expected both 200 for different slots, got {res1}")
+        build.refresh_from_db()
+        if build.cpu_id != cpu_1.pk or build.case_id != case_1.pk:
+            raise RuntimeError(
+                f"Lost update detected after S1: expected (cpu={cpu_1.pk}, case={case_1.pk}), "
+                f"got (cpu={build.cpu_id}, case={build.case_id})"
+            )
+        s1_state = (build.cpu_id, build.case_id)
+
+        # Scenario 2: same slot (cpu) with two valid CPUs concurrently
+        res2 = run_pair("cpu", cpu_1.pk, "cpu", cpu_2.pk)
+        if res2["A"]["status"] != 200 or res2["B"]["status"] != 200:
+            raise RuntimeError(f"Expected both 200 for same slot, got {res2}")
+        build.refresh_from_db()
+        if build.cpu_id not in (cpu_1.pk, cpu_2.pk):
+            raise RuntimeError(f"Unexpected cpu_id after S2: {build.cpu_id}")
+
+        print(
+            f"Concurrent builder update test passed: S1=(200,200)->{s1_state}, "
+            f"S2=(200,200)->cpu={build.cpu_id}."
+        )
+    finally:
+        if build is not None:
+            Build.objects.filter(pk=build.pk).delete()
+        cpu_ids = [c.pk for c in (cpu_1, cpu_2) if c is not None]
+        if cpu_ids:
+            CPU.objects.filter(pk__in=cpu_ids).delete()
+        if case_1 is not None:
+            Case.objects.filter(pk=case_1.pk).delete()
+        cat_ids = [c.pk for c in (cat_cpu, cat_case) if c is not None]
+        if cat_ids:
+            Category.objects.filter(pk__in=cat_ids).delete()
+        if user is not None:
+            User.objects.filter(pk=user.pk).delete()
+        if session_keys:
+            Session.objects.filter(session_key__in=session_keys).delete()
+
+
+def run_concurrent_builder_init_test(connection: Any, tag: str) -> None:
+    """Verify two concurrent GET /api/builder/ requests initialize exactly one Build."""
+    from django.contrib.auth import get_user_model
+    from django.contrib.sessions.models import Session
+    from django.db import connections
+    from django.test import Client
+    from builder.models import Build
+
+    User = get_user_model()
+    user = None
+    session_keys: list[str] = []
+    barrier = threading.Barrier(2, timeout=15)
+    results: dict[str, dict[str, Any]] = {}
+
+    def worker(label: str) -> None:
+        try:
+            client = Client()
+            client.force_login(user)
+            if client.session.session_key:
+                session_keys.append(client.session.session_key)
+            barrier.wait()
+            resp = client.get("/api/builder/", HTTP_HOST="localhost")
+            results[label] = {
+                "status": resp.status_code,
+                "data": resp.json() if resp.status_code == 200 else None,
+            }
+        except BaseException as exc:
+            results[label] = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+        finally:
+            connections.close_all()
+
+    try:
+        user = User.objects.create_user(username=f"oracle_it_bi_{tag}", password="TestPassword123!")
+        if Build.objects.filter(user=user).count() != 0:
+            raise RuntimeError("Expected 0 Builds before concurrent init test.")
+
+        t_a = threading.Thread(target=worker, args=("A",), daemon=True)
+        t_b = threading.Thread(target=worker, args=("B",), daemon=True)
+        t_a.start()
+        t_b.start()
+        t_a.join(timeout=CONNECTION_JOIN_TIMEOUT_SECONDS)
+        t_b.join(timeout=CONNECTION_JOIN_TIMEOUT_SECONDS)
+        if t_a.is_alive() or t_b.is_alive():
+            raise RuntimeError("Concurrent builder init worker thread did not finish within timeout.")
+
+        for label in ("A", "B"):
+            if "error" in results.get(label, {}):
+                raise RuntimeError(f"Concurrent builder init worker {label} failed: {results[label]['error']}")
+
+        if results["A"]["status"] != 200 or results["B"]["status"] != 200:
+            raise RuntimeError(f"Expected both 200 for GET /api/builder/, got {results}")
+
+        build_cnt = Build.objects.filter(user=user).count()
+        if build_cnt != 1:
+            raise RuntimeError(f"Expected exactly 1 Build after concurrent init, got {build_cnt}")
+
+        print(f"Concurrent builder init test passed: A=200, B=200, builds=0->1.")
+    finally:
+        if user is not None:
+            Build.objects.filter(user=user).delete()
+            User.objects.filter(pk=user.pk).delete()
+        if session_keys:
+            Session.objects.filter(session_key__in=session_keys).delete()
+
+
 GLOBAL_LOCK_ALIAS = "oracle_it_global_lock"
 GLOBAL_LOCK_CATEGORY_SLUG = "processors"
 GLOBAL_LOCK_CATEGORY_NAME = "Processors"
@@ -1743,6 +2671,91 @@ def main() -> int:
             baseline,
             final_state,
             "After concurrency cleanup",
+        )
+        if result_code:
+            return result_code
+
+        try:
+            run_concurrent_oversell_test(connection, tag)
+        except Exception as exc:
+            result_code = 1
+            print(
+                f"Concurrent oversell test failed/stopped: {type(exc).__name__}: {str(exc)[:400]}",
+                file=sys.stderr,
+            )
+        after_oversell = database_state(connection)
+        assert_database_state(
+            baseline,
+            after_oversell,
+            "After concurrent oversell test cleanup",
+        )
+        if result_code:
+            return result_code
+
+        try:
+            run_multi_item_oversell_rollback_test(connection, tag)
+        except Exception as exc:
+            result_code = 1
+            print(
+                f"Multi-item oversell rollback test failed/stopped: {type(exc).__name__}: {str(exc)[:400]}",
+                file=sys.stderr,
+            )
+        after_multi_oversell = database_state(connection)
+        assert_database_state(
+            baseline,
+            after_multi_oversell,
+            "After multi-item oversell rollback test cleanup",
+        )
+        if result_code:
+            return result_code
+
+        try:
+            run_concurrent_cart_update_test(connection, tag)
+        except Exception as exc:
+            result_code = 1
+            print(
+                f"Concurrent cart update test failed/stopped: {type(exc).__name__}: {str(exc)[:400]}",
+                file=sys.stderr,
+            )
+        after_cart_concurrency = database_state(connection)
+        assert_database_state(
+            baseline,
+            after_cart_concurrency,
+            "After concurrent cart update test cleanup",
+        )
+        if result_code:
+            return result_code
+
+        try:
+            run_concurrent_builder_update_test(connection, tag)
+        except Exception as exc:
+            result_code = 1
+            print(
+                f"Concurrent builder update test failed/stopped: {type(exc).__name__}: {str(exc)[:400]}",
+                file=sys.stderr,
+            )
+        after_builder_concurrency = database_state(connection)
+        assert_database_state(
+            baseline,
+            after_builder_concurrency,
+            "After concurrent builder update test cleanup",
+        )
+        if result_code:
+            return result_code
+
+        try:
+            run_concurrent_builder_init_test(connection, tag)
+        except Exception as exc:
+            result_code = 1
+            print(
+                f"Concurrent builder init test failed/stopped: {type(exc).__name__}: {str(exc)[:400]}",
+                file=sys.stderr,
+            )
+        after_builder_init = database_state(connection)
+        assert_database_state(
+            baseline,
+            after_builder_init,
+            "After concurrent builder init test cleanup",
         )
         if result_code:
             return result_code
