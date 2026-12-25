@@ -1398,33 +1398,218 @@ def run_concurrency_test(connection: Any, tag: str) -> None:
         )
     finally:
         if thread is not None and thread.is_alive():
+            # Keep the alias registered while the worker may still be using it.
             raise ConcurrencyStateUnknown(
                 f"Concurrency session did not finish; test row remains at "
                 f"category_id={category.pk}, marker={category_slug}."
             )
-        if category is not None:
-            exact = Category.objects.filter(
-                pk=category.pk,
-                name=category_name,
-                slug=category_slug,
-            )
-            if exact.count() != 1:
-                connections.databases.pop(alias, None)
-                raise RuntimeError(
-                    f"Could not identify exactly one concurrency test row for cleanup "
-                    f"(category_id={category.pk}, marker={category_slug}); no deletion attempted."
+        try:
+            if category is not None:
+                expected_model_names = ("CPU_B",) if result.get("success") else ("CPU", "CPU_A")
+                cleanup_concurrency_probe_row(
+                    connection=connection,
+                    category_pk=category.pk,
+                    category_name=category_name,
+                    category_slug=category_slug,
+                    expected_model_names=expected_model_names,
                 )
-            exact.delete()
-            if Category.objects.filter(pk=category.pk).exists():
-                connections.databases.pop(alias, None)
-                raise RuntimeError(
-                    f"Concurrency test row cleanup failed for category_id={category.pk}."
-                )
-            print(f"Concurrency test row category_id={category.pk} removed and verified.")
-        connections.databases.pop(alias, None)
+                print(f"Concurrency test row category_id={category.pk} removed and verified.")
+        finally:
+            # The worker owns and closes its thread-local connection. Do not
+            # close that wrapper from this thread; only unregister the alias.
+            connections.databases.pop(alias, None)
 
     if test_errors:
         raise RuntimeError("; ".join(test_errors))
+
+
+def cleanup_concurrency_probe_row(
+    *,
+    connection: Any,
+    category_pk: int,
+    category_name: str,
+    category_slug: str,
+    expected_model_names: tuple[str, ...],
+) -> None:
+    """Lock, revalidate, and remove exactly one owned concurrency probe row."""
+    from django.db import transaction
+    from goods.models import Category, Product
+
+    if not expected_model_names:
+        raise ValueError("At least one expected concurrency probe model_name is required.")
+
+    with transaction.atomic(using=connection.alias):
+        try:
+            row = (
+                Category.objects.using(connection.alias)
+                .select_for_update(nowait=True)
+                .get(pk=category_pk)
+            )
+        except Category.DoesNotExist as exc:
+            raise RuntimeError(
+                f"Concurrency test row {category_pk} no longer exists; no deletion attempted."
+            ) from exc
+
+        if (
+            row.pk != category_pk
+            or row.name != category_name
+            or row.slug != category_slug
+            or row.model_name not in expected_model_names
+        ):
+            raise RuntimeError(
+                f"Refusing to delete Category(pk={category_pk}): probe attributes changed "
+                f"(name={row.name!r}, slug={row.slug!r}, model_name={row.model_name!r})."
+            )
+
+        if Product.objects.using(connection.alias).filter(category_id=category_pk).exists():
+            raise RuntimeError(
+                f"Refusing to delete Category(pk={category_pk}): related Product rows exist."
+            )
+
+        row.delete(using=connection.alias)
+        if Category.objects.using(connection.alias).filter(pk=category_pk).exists():
+            raise RuntimeError(
+                f"Concurrency test row cleanup failed for category_id={category_pk}."
+            )
+
+
+GLOBAL_LOCK_ALIAS = "oracle_it_global_lock"
+GLOBAL_LOCK_CATEGORY_SLUG = "processors"
+GLOBAL_LOCK_CATEGORY_NAME = "Processors"
+GLOBAL_LOCK_CATEGORY_MODEL_NAME = "CPU"
+CONCURRENCY_PROBE_SLUG_PREFIX = "oracle-it-concurrency-"
+CONCURRENCY_PROBE_NAME_PREFIX = "Oracle IT concurrency "
+CONCURRENCY_PROBE_MODEL_NAMES = ("CPU", "CPU_A", "CPU_B")
+
+
+class GlobalTestLockBusyError(RuntimeError):
+    """Raised when another write-integration run already holds the global Oracle lock."""
+
+
+def acquire_global_test_lock(connection: Any) -> Any:
+    """Acquire an exclusive Oracle row lock on a stable baseline Category row."""
+    from django.db import DatabaseError, connections
+    from goods.models import Category
+
+    if GLOBAL_LOCK_ALIAS in connections.databases:
+        raise RuntimeError(f"Global lock connection alias already exists: {GLOBAL_LOCK_ALIAS}")
+    lock_conn = None
+    try:
+        connections.databases[GLOBAL_LOCK_ALIAS] = copy.deepcopy(connection.settings_dict)
+        lock_conn = connections[GLOBAL_LOCK_ALIAS]
+        lock_conn.ensure_connection()
+        lock_conn.set_autocommit(False)
+        rows = list(
+            Category.objects.using(GLOBAL_LOCK_ALIAS)
+            .select_for_update(nowait=True)
+            .filter(
+                slug=GLOBAL_LOCK_CATEGORY_SLUG,
+                name=GLOBAL_LOCK_CATEGORY_NAME,
+                model_name=GLOBAL_LOCK_CATEGORY_MODEL_NAME,
+            )
+        )
+        if len(rows) != 1:
+            raise RuntimeError(
+                f"Expected exactly 1 stable lock Category row "
+                f"(slug={GLOBAL_LOCK_CATEGORY_SLUG!r}), found {len(rows)}."
+            )
+        print(f"Acquired global Oracle test lock on Category(pk={rows[0].pk}, slug={GLOBAL_LOCK_CATEGORY_SLUG!r}).")
+        return lock_conn
+    except DatabaseError as exc:
+        release_global_test_lock(lock_conn)
+        if "ORA-00054" in str(exc):
+            raise GlobalTestLockBusyError(
+                "Another write-integration instance already holds the global Oracle lock (ORA-00054)."
+            ) from exc
+        raise
+    except Exception:
+        release_global_test_lock(lock_conn)
+        raise
+
+
+def release_global_test_lock(lock_conn: Any, *, raise_on_error: bool = False) -> None:
+    """Rollback and close the dedicated global lock connection without masking prior errors."""
+    from django.db import connections
+
+    errors: list[str] = []
+    try:
+        if lock_conn is not None:
+            try:
+                lock_conn.rollback()
+            except Exception as exc:
+                msg = f"global Oracle lock rollback failed: {type(exc).__name__}: {exc}"
+                errors.append(msg)
+                print(f"Warning: {msg}", file=sys.stderr)
+            finally:
+                try:
+                    lock_conn.close()
+                except Exception as exc:
+                    msg = f"global Oracle lock close failed: {type(exc).__name__}: {exc}"
+                    errors.append(msg)
+                    print(f"Warning: {msg}", file=sys.stderr)
+    finally:
+        connections.databases.pop(GLOBAL_LOCK_ALIAS, None)
+        try:
+            del connections[GLOBAL_LOCK_ALIAS]
+        except (KeyError, AttributeError):
+            pass
+
+    if raise_on_error and errors:
+        raise RuntimeError("; ".join(errors))
+
+
+def cleanup_stale_concurrency_probe_rows(connection: Any) -> int:
+    """Remove leftover concurrency probe Category rows after global lock acquisition."""
+    from django.db import transaction
+    from goods.models import Category, Product
+
+    unexpected_relations = [
+        rel.related_model.__name__
+        for rel in Category._meta.related_objects
+        if rel.related_model is not Product
+    ]
+    if unexpected_relations:
+        raise RuntimeError(
+            f"Refusing to clean up Category rows: unexpected related models {unexpected_relations}."
+        )
+
+    candidate_pks = list(
+        Category.objects.using(connection.alias)
+        .filter(
+            slug__startswith=CONCURRENCY_PROBE_SLUG_PREFIX,
+            name__startswith=CONCURRENCY_PROBE_NAME_PREFIX,
+            model_name__in=CONCURRENCY_PROBE_MODEL_NAMES,
+        )
+        .values_list("pk", flat=True)
+    )
+    removed = 0
+    for pk in candidate_pks:
+        with transaction.atomic(using=connection.alias):
+            try:
+                row = (
+                    Category.objects.using(connection.alias)
+                    .select_for_update(nowait=True)
+                    .get(pk=pk)
+                )
+            except Category.DoesNotExist:
+                continue
+            if not (
+                row.slug.startswith(CONCURRENCY_PROBE_SLUG_PREFIX)
+                and row.name.startswith(CONCURRENCY_PROBE_NAME_PREFIX)
+                and row.model_name in CONCURRENCY_PROBE_MODEL_NAMES
+            ):
+                raise RuntimeError(
+                    f"Refusing to delete Category(pk={row.pk}): attributes do not match concurrency probe marker."
+                )
+            if Product.objects.using(connection.alias).filter(category_id=row.pk).exists():
+                raise RuntimeError(
+                    f"Refusing to delete Category(pk={row.pk}): related Product rows exist."
+                )
+            row.delete()
+            removed += 1
+    if removed:
+        print(f"Cleaned up {removed} stale concurrency probe Category row(s).")
+    return removed
 
 
 def main() -> int:
@@ -1450,8 +1635,10 @@ def main() -> int:
 
     original_environment = set_environment(database_password, wallet_password)
     connection_handler = None
+    lock_conn = None
     baseline = None
     result_code = 0
+    main_succeeded = False
 
     try:
         sys.path.insert(0, str(ROOT))
@@ -1479,6 +1666,9 @@ def main() -> int:
                 "expected CHIPGEAR_TEST/chipgear_low."
             )
         print(f"Verified Oracle target: {user}/{schema} on {service}")
+
+        lock_conn = acquire_global_test_lock(connection)
+        cleanup_stale_concurrency_probe_rows(connection)
 
         baseline = database_state(connection)
         assert_expected_baseline(baseline)
@@ -1562,6 +1752,7 @@ def main() -> int:
             "Oracle identity sequence values may have advanced because Oracle "
             "sequences are non-transactional; imported table rows and values are unchanged."
         )
+        main_succeeded = True
         return 0
     except Exception as exc:
         message = str(exc)
@@ -1572,12 +1763,16 @@ def main() -> int:
         return 1
     finally:
         try:
-            if connection_handler is not None:
-                connection_handler.close_all()
+            if lock_conn is not None:
+                release_global_test_lock(lock_conn, raise_on_error=main_succeeded)
         finally:
-            restore_environment(original_environment)
-            database_password = ""
-            wallet_password = ""
+            try:
+                if connection_handler is not None:
+                    connection_handler.close_all()
+            finally:
+                restore_environment(original_environment)
+                database_password = ""
+                wallet_password = ""
 
 
 if __name__ == "__main__":
