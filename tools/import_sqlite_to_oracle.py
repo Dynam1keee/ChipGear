@@ -1250,7 +1250,9 @@ def main(argv: list[str] | None = None) -> int:
             raise ImporterError(
                 "Data transaction committed, but identity synchronization failed. "
                 "Do not rerun the data import. Retry with --sync-identities-only, "
-                "the same --source-snapshot, and the same --confirm-target-schema. "
+                "the same --source-snapshot, the same --confirm-target-schema, "
+                "and the same --confirm-target-service (the same expected Oracle "
+                "service name as before). "
                 f"Underlying error: {exc}"
             ) from exc
 

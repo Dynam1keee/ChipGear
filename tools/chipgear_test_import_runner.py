@@ -486,6 +486,8 @@ def main() -> int:
             str(SNAPSHOT),
             "--confirm-target-schema",
             EXPECTED_USER,
+            "--confirm-target-service",
+            EXPECTED_SERVICE,
         )
         print("\nImport CLI completed successfully; running the separate identity-only verification.")
         run_importer(
@@ -493,6 +495,8 @@ def main() -> int:
             str(SNAPSHOT),
             "--confirm-target-schema",
             EXPECTED_USER,
+            "--confirm-target-service",
+            EXPECTED_SERVICE,
             "--sync-identities-only",
         )
 
