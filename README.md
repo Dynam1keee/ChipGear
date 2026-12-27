@@ -231,7 +231,7 @@ All endpoints are under `/api/`. Authentication uses Django sessions with CSRF p
 ### Known limitations
 
 - It is a single-page app without server-side rendering, so search engines and link previews see only the general page title and description.
-- There is no rate limiting on login.
+- Login attempts are limited to 5 per minute, and registration attempts to 3 per hour.
 - Products without a photo show a placeholder image.
 
 ## Running tests
