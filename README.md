@@ -150,6 +150,14 @@ Run:
 python manage.py migrate
 ```
 
+To populate a fresh database with the sample product catalog, load the fixtures:
+
+```bash
+python manage.py loaddata fixtures/goods/import
+```
+
+This loads the categories and hardware products included in the repository. It is intended for initial local setup; it does not restore users, carts, orders, or a full database snapshot. Product images are stored separately in `media/` and are already included in the repository.
+
 ### 7. Run the development server
 
 ```bash
