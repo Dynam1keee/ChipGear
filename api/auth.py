@@ -29,11 +29,11 @@ def form_errors(form):
 
 @method_decorator(csrf_protect, name='dispatch')
 class CsrfProtectedView(APIView):
-    throttle_classes = [ScopedRateThrottle]
     """
     Django REST Framework checks CSRF only for logged in users. These views
     change the session, so they check it for guests too (against "login CSRF").
     """
+    throttle_classes = [ScopedRateThrottle]
 
 
 @method_decorator(ensure_csrf_cookie, name='dispatch')
@@ -73,8 +73,9 @@ class MeView(APIView):
 
 
 class LoginView(CsrfProtectedView):
-    throttle_scope = 'auth_login'
     """POST /api/auth/login/ {"username": "...", "password": "..."}"""
+
+    throttle_scope = 'auth_login'
 
     def post(self, request):
         django_request = request._request  # the plain Django request, as auth functions expect
@@ -92,8 +93,9 @@ class LoginView(CsrfProtectedView):
 
 
 class RegisterView(CsrfProtectedView):
-    throttle_scope = 'auth_register'
     """POST /api/auth/register/ - creates the user and logs them in."""
+
+    throttle_scope = 'auth_register'
 
     def post(self, request):
         django_request = request._request
