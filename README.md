@@ -245,7 +245,7 @@ The local SQLite database and `.env` file are ignored by Git. Do not commit cred
 
 ## Static and Media Files
 
- The repository includes the catalog's product and category images in `media/`. At runtime, user-uploaded images are also stored there, but user uploads are excluded from Git. During development Django serves media files when `DJANGO_DEBUG=True`; in production Nginx serves them from the configured media directory.
+The repository includes the catalog's product and category images in `media/`. At runtime, user-uploaded images are also stored there, but user uploads are excluded from Git. During development Django serves media files when `DJANGO_DEBUG=True`; in production Nginx serves them from the configured media directory.
 
 Django's remaining static files are for the administration panel. For deployment, collect them with:
 
