@@ -127,7 +127,9 @@ class SearchSuggestionsView(APIView):
         if len(text) < SUGGESTIONS_MIN_LENGTH:
             return Response([])
         if len(text) > SUGGESTIONS_MAX_LENGTH:
-            raise serializers.ValidationError({'q': f'Ensure this field has no more than {SUGGESTIONS_MAX_LENGTH} characters.'})
+            raise serializers.ValidationError({
+                'q': f'Ensure this field has no more than {SUGGESTIONS_MAX_LENGTH} characters.'
+            })
 
         sold = (
             OrderItem.objects.filter(product=OuterRef('pk'))
