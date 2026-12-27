@@ -1,6 +1,7 @@
 import json
 
-from django.test import Client, TestCase
+from django.core.cache import cache
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
 from carts.models import Cart
@@ -10,7 +11,15 @@ from users.models import User
 STRONG_PASSWORD = 'Xk9!mQ2#rTz'
 
 
+@override_settings(
+    CACHES={
+        'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'},
+    },
+)
 class AuthApiTestCase(TestCase):
+    def setUp(self):
+        cache.clear()
+
     @classmethod
     def setUpTestData(cls):
         category = Category.objects.create(name='Processors', slug='processors', model_name='CPU')
@@ -128,6 +137,36 @@ class LoginTests(AuthApiTestCase):
 
     def test_get_is_not_allowed(self):
         self.assertEqual(self.client.get(reverse('api:login')).status_code, 405)
+
+
+class AuthenticationThrottleTests(AuthApiTestCase):
+
+    def test_login_is_limited_to_five_attempts_per_minute(self):
+        for _ in range(5):
+            self.assertEqual(self.login(password='wrong').status_code, 400)
+
+        self.assertEqual(self.login(password='wrong').status_code, 429)
+
+    def test_registration_is_limited_to_three_attempts_per_hour(self):
+        for _ in range(3):
+            response = self.post_json('api:register', {})
+            self.assertEqual(response.status_code, 400)
+
+        self.assertEqual(self.post_json('api:register', {}).status_code, 429)
+
+    def test_client_cannot_bypass_login_limit_by_spoofing_forwarded_ip(self):
+        for index in range(5):
+            response = self.post_json(
+                'api:login', {'username': 'alice', 'password': 'wrong'},
+                HTTP_X_FORWARDED_FOR=f'198.51.100.{index + 1}, 203.0.113.10',
+            )
+            self.assertEqual(response.status_code, 400)
+
+        response = self.post_json(
+            'api:login', {'username': 'alice', 'password': 'wrong'},
+            HTTP_X_FORWARDED_FOR='192.0.2.55, 203.0.113.10',
+        )
+        self.assertEqual(response.status_code, 429)
 
 
 class CartMergeTests(AuthApiTestCase):
@@ -264,6 +303,7 @@ class RegisterTests(AuthApiTestCase):
         ]
         for field, changes in cases:
             with self.subTest(field=field, changes=changes):
+                cache.clear()  # isolate form validation from the rate-limit state
                 response = self.post_json('api:register', self.registration_data(**changes))
 
                 self.assertEqual(response.status_code, 400)
