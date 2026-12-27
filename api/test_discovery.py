@@ -43,6 +43,20 @@ class TopSalesTests(DiscoveryTestCase):
         self.assertEqual(names[0], 'Mouse 3')
         self.assertEqual(len(names), discovery.TOP_SALES_MIN_PRODUCTS)
 
+    def test_results_are_limited_to_top_sales_limit(self):
+        products = list(self.products)
+        category = self.products[0].category
+        for n in range(discovery.TOP_SALES_LIMIT + 4 - len(products)):
+            products.append(Product.objects.create(
+                name=f'Extra mouse {n}', slug=f'extra-mouse-{n}', manufacturer='Acme',
+                price=10, discount=0, quantity=5, category=category,
+            ))
+        for product in products:
+            self.sell(product)
+
+        names = self.names(self.client.get(reverse('api:top_sales')))
+        self.assertEqual(len(names), discovery.TOP_SALES_LIMIT)
+
     def test_products_out_of_stock_are_left_out(self):
         for product in self.products[:discovery.TOP_SALES_MIN_PRODUCTS]:
             self.sell(product)

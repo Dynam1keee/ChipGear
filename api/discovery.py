@@ -50,11 +50,11 @@ class TopSalesView(APIView):
             .values('product')
             .annotate(total=Sum('quantity'))
             .order_by('-total', 'product')
-            .values_list('product', flat=True)
+            .values_list('product', flat=True)[:TOP_SALES_LIMIT]
         )
         if len(sold) < TOP_SALES_MIN_PRODUCTS:
             return Response([])
-        products = products_by_ids(sold[:TOP_SALES_LIMIT])
+        products = products_by_ids(sold)
         return Response(ProductSerializer(products, many=True).data)
 
 
