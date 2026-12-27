@@ -104,22 +104,53 @@ if DB_ENGINE is None:
         DB_ENGINE = 'sqlite'
     else:
         raise ImproperlyConfigured(
-            "DB_ENGINE must be set to 'sqlite' when DEBUG is disabled."
+            "DB_ENGINE must be set to 'sqlite' or 'postgres' when DEBUG is disabled."
         )
 else:
     DB_ENGINE = DB_ENGINE.strip().lower()
 
-if DB_ENGINE != 'sqlite':
+if DB_ENGINE not in {'sqlite', 'postgres', 'postgresql'}:
     raise ImproperlyConfigured(
-        f"Invalid DB_ENGINE {DB_ENGINE!r}; expected 'sqlite'."
+        f"Invalid DB_ENGINE {DB_ENGINE!r}; expected 'sqlite', 'postgres', or 'postgresql'."
     )
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+if DB_ENGINE in {'postgres', 'postgresql'}:
+    postgres_db = os.environ.get('POSTGRES_DB', '').strip()
+    postgres_user = os.environ.get('POSTGRES_USER', '').strip()
+    postgres_password = os.environ.get('POSTGRES_PASSWORD', '')
+    postgres_host = os.environ.get('POSTGRES_HOST', 'localhost').strip() or 'localhost'
+    postgres_port = os.environ.get('POSTGRES_PORT', '5432').strip() or '5432'
+
+    if not postgres_db or not postgres_user or not postgres_password:
+        raise ImproperlyConfigured(
+            "POSTGRES_DB, POSTGRES_USER, and POSTGRES_PASSWORD must be set when DB_ENGINE is PostgreSQL."
+        )
+    if not postgres_port.isdigit() or not 1 <= int(postgres_port) <= 65535:
+        raise ImproperlyConfigured(
+            f"Invalid POSTGRES_PORT {postgres_port!r}; expected an integer from 1 to 65535."
+        )
+
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': postgres_db,
+            'USER': postgres_user,
+            'PASSWORD': postgres_password,
+            'HOST': postgres_host,
+            'PORT': postgres_port,
+            'OPTIONS': {
+                'sslmode': 'require',
+            },
+            'CONN_MAX_AGE': 60,
+        }
     }
-}
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+        }
+    }
 
 
 # Password validation

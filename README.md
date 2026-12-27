@@ -4,7 +4,7 @@
 
 ChipGear is an online store for computer hardware. The backend is a Django REST API. The frontend is a single-page app built with React 19 and TypeScript.
 
-The application uses SQLite as its database.
+The application uses SQLite by default. PostgreSQL is also supported as an optional backend for local development and testing (including Neon); production remains SQLite-only.
 
 **Live Demo:** [Visit ChipGear](http://92.5.126.107/)
 
@@ -140,7 +140,22 @@ DB_ENGINE=sqlite
 
 Replace `your-generated-secret-key` with the key generated in the previous step.
 
-`DJANGO_SECRET_KEY` is required. `DJANGO_DEBUG` enables development mode, `DJANGO_ALLOWED_HOSTS` specifies the allowed host names, and `DB_ENGINE` selects the database backend. The only supported value is `sqlite`. Local development with `DJANGO_DEBUG=True` defaults to SQLite if `DB_ENGINE` is omitted, but setting it explicitly is recommended. With `DJANGO_DEBUG=False`, `DB_ENGINE` must be set explicitly.
+`DJANGO_SECRET_KEY` is required. `DJANGO_DEBUG` enables development mode, `DJANGO_ALLOWED_HOSTS` specifies the allowed host names, and `DB_ENGINE` selects the database backend. Supported values are `sqlite`, `postgres`, and `postgresql`. Local development with `DJANGO_DEBUG=True` defaults to SQLite if `DB_ENGINE` is omitted, but setting it explicitly is recommended. With `DJANGO_DEBUG=False`, `DB_ENGINE` must be set explicitly. Production is configured to use SQLite only.
+
+**Optional PostgreSQL/Neon configuration (local development and testing only):**
+
+Set `DB_ENGINE=postgres` and provide the connection settings in `.env`:
+
+```env
+DB_ENGINE=postgres
+POSTGRES_DB=your-database-name
+POSTGRES_USER=your-database-user
+POSTGRES_PASSWORD=your-database-password
+POSTGRES_HOST=your-postgres-host
+POSTGRES_PORT=5432
+```
+
+The PostgreSQL connection requires SSL. Keep credentials private and never commit the `.env` file. SQLite remains the default and the only supported production database; PostgreSQL/Neon is an optional development and testing backend.
 
 **Note:** `DJANGO_DEBUG=True` is intended for local development only. Do not enable it in a production environment.
 
