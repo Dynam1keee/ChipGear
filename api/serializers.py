@@ -65,10 +65,12 @@ class ProductQuerySerializer(serializers.Serializer):
     """Validates the query string of GET /api/products/."""
 
     category = serializers.SlugField(required=False)
-    q = serializers.CharField(required=False, allow_blank=True)
+    q = serializers.CharField(required=False, allow_blank=True, max_length=200)
     min_price = serializers.DecimalField(required=False, max_digits=9, decimal_places=2, min_value=Decimal('0'))
     max_price = serializers.DecimalField(required=False, max_digits=9, decimal_places=2, min_value=Decimal('0'))
-    manufacturer = serializers.ListField(child=serializers.CharField(), required=False)
+    manufacturer = serializers.ListField(
+        child=serializers.CharField(max_length=100), required=False, max_length=20
+    )
     ordering = serializers.ChoiceField(
         required=False,
         choices=['default', 'price', '-price', 'name', '-name'],

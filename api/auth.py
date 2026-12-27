@@ -5,6 +5,8 @@ The frontend uses the same cookie session as the Django site. These steps are ne
 1. GET /api/auth/csrf/ once, to get the "csrftoken" cookie.
 2. Send its value in the "X-CSRFToken" header with every POST, PATCH and DELETE.
 """
+from collections.abc import Mapping
+
 from django.contrib import auth
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
@@ -51,6 +53,9 @@ class MeView(APIView):
         """PATCH /api/auth/me/ {"first_name": ..., "last_name": ..., "username": ..., "email": ...}"""
         if not request.user.is_authenticated:
             return Response({'detail': 'Authentication credentials were not provided.'}, status=403)
+
+        if not isinstance(request.data, Mapping):
+            return Response({'detail': 'Expected a JSON object.'}, status=400)
 
         # Only these fields can be changed here; the avatar is not sent as JSON
         data = {

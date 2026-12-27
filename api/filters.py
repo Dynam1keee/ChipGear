@@ -107,6 +107,8 @@ def parse_filters(query_params):
         raw_values = query_params.getlist(name)
         if not raw_values:
             continue
+        if len(raw_values) > 20 or any(len(raw) > 100 for raw in raw_values):
+            raise serializers.ValidationError({name: 'Too many or overly long values.'})
         try:
             filters.specs[name] = [parse_spec_value(model_field, raw) for raw in raw_values]
         except DjangoValidationError:

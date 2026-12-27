@@ -9,7 +9,7 @@ class UserLoginForm(AuthenticationForm):
         fields = ['username', 'password']
         
     username = forms.CharField()
-    password = forms.CharField()
+    password = forms.CharField(widget=forms.PasswordInput)
 
     # username = forms.CharField(
     #     label="Ім'я користувача",
@@ -38,8 +38,8 @@ class UserRegistrationForm(UserCreationForm):
     last_name = forms.CharField()
     username = forms.CharField()
     email = forms.EmailField()
-    password1 = forms.CharField()
-    password2 = forms.CharField()
+    password1 = forms.CharField(widget=forms.PasswordInput)
+    password2 = forms.CharField(widget=forms.PasswordInput)
 
 class ProfileForm(UserChangeForm):
     class Meta:

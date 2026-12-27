@@ -248,6 +248,24 @@ class SpecFilterTests(FilterTestCase):
             ['kb-one'],
         )
 
+    def test_search_query_length_is_limited(self):
+        response = self.client.get(reverse('api:product_list'), {'q': 'x' * 201})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('q', response.json())
+
+    def test_manufacturer_count_and_length_are_limited(self):
+        url = reverse('api:product_list')
+        too_many = self.client.get(url, [('manufacturer', f'M{i}') for i in range(21)])
+        self.assertEqual(too_many.status_code, 400)
+        too_long = self.client.get(url, {'manufacturer': 'x' * 101})
+        self.assertEqual(too_long.status_code, 400)
+
+    def test_repeated_specification_values_are_limited(self):
+        url = reverse('api:product_list')
+        params = [('category', 'keyboards')] + [('layout', 'ANSI') for _ in range(21)]
+        response = self.client.get(url, params)
+        self.assertEqual(response.status_code, 400)
+
     def test_wrong_specification_value_returns_400(self):
         url = reverse('api:product_list')
 

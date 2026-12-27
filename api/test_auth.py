@@ -47,6 +47,17 @@ class AuthApiTestCase(TestCase):
         return data
 
 
+class PasswordWidgetTests(AuthApiTestCase):
+    def test_password_fields_use_password_widgets(self):
+        from django.forms import PasswordInput
+        from users.forms import UserLoginForm, UserRegistrationForm
+
+        self.assertIsInstance(UserLoginForm().fields['password'].widget, PasswordInput)
+        registration = UserRegistrationForm()
+        self.assertIsInstance(registration.fields['password1'].widget, PasswordInput)
+        self.assertIsInstance(registration.fields['password2'].widget, PasswordInput)
+
+
 class MeAndCsrfTests(AuthApiTestCase):
     def test_guest_has_no_user(self):
         response = self.client.get(reverse('api:me'))
@@ -309,6 +320,15 @@ class ProfileTests(AuthApiTestCase):
         return (client or self.client).patch(
             reverse('api:me'), data=json.dumps(data), content_type='application/json'
         )
+
+    def test_non_object_json_payload_returns_400(self):
+        self.login()
+        for payload in ([], 'text', 123, None):
+            with self.subTest(payload=payload):
+                response = self.client.patch(
+                    reverse('api:me'), data=json.dumps(payload), content_type='application/json'
+                )
+                self.assertEqual(response.status_code, 400)
 
     def test_guest_cannot_change_a_profile(self):
         self.assertEqual(self.patch_me({'first_name': 'Eve'}).status_code, 403)
