@@ -314,6 +314,7 @@ class RegisterTests(AuthApiTestCase):
         ]
         for field, changes in cases:
             with self.subTest(field=field, changes=changes):
+                cache.clear()  # isolate form validation from the rate-limit state
                 response = self.post_json('api:register', self.registration_data(**changes))
 
                 self.assertEqual(response.status_code, 400)
