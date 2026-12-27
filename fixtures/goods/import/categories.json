@@ -6,7 +6,7 @@
             "name": "Processors",
             "slug": "processors",
             "image": "categories/processors/_category_image.jpg",
-            "model_name": "processor"
+            "model_name": "cpu"
         }
     },
     {
