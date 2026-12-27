@@ -23,6 +23,7 @@ db.backup-*.sqlite3
 *_backup.sqlite3
 
 # Runtime uploads and local tooling
+.cache/
 media/users_images/
 media/uploads/
 .pytest_cache/
