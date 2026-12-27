@@ -113,7 +113,7 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-Optional development dependency: `requirements-dev.txt` includes Django Debug Toolbar. Install it only if you want to use the toolbar locally:
+Optional development dependency: `requirements-dev.txt` includes Django Debug Toolbar. To enable it locally, install the dependency and set `SHOW_TOOLBAR = True` in `site_app/settings.py` (it is disabled by default):
 
 ```bash
 pip install -r requirements-dev.txt
@@ -256,7 +256,7 @@ Then start the development server and open:
 
 http://127.0.0.1:8000/admin/
 
-The local SQLite database and `.env` file are ignored by Git. Do not commit credentials, Wallet files, or local database files.
+The local SQLite database and `.env` file are ignored by Git. Do not commit credentials or local database files.
 
 ## Static and Media Files
 
