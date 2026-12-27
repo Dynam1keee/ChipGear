@@ -96,7 +96,7 @@ Make sure the output shows Python 3.12 before proceeding.
 
 ```bash
 py -3.12 -m venv .venv
-.venv\\Scripts\\activate
+.venv\Scripts\activate
 ```
 
 **Linux / macOS:**
