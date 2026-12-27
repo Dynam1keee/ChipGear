@@ -168,6 +168,15 @@ MEDIA_ROOT = Path(os.environ.get('DJANGO_MEDIA_ROOT', BASE_DIR / 'media'))
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
+# Shared cache for throttling across Gunicorn workers on this host.
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.filebased.FileBasedCache',
+        'LOCATION': os.environ.get('DJANGO_CACHE_LOCATION', str(BASE_DIR / '.cache')),
+        'OPTIONS': {'MAX_ENTRIES': 10000},
+    },
+}
+
 # Django REST Framework (JSON API used by the React frontend)
 REST_FRAMEWORK = {
     # JSON only: the browsable API needs extra static files on the server
@@ -176,6 +185,12 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': ['rest_framework.authentication.SessionAuthentication'],
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,  # same as the catalog page
+    # Nginx is the single trusted proxy and appends the actual client IP to X-Forwarded-For.
+    'NUM_PROXIES': 1,
+    'DEFAULT_THROTTLE_RATES': {
+        'auth_login': '5/min',
+        'auth_register': '3/hour',
+    },
 }
 
 AUTH_USER_MODEL = 'users.User'
