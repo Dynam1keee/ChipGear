@@ -2,7 +2,7 @@
 
 The site runs on an Oracle Cloud VM (Ubuntu 22.04): Nginx on port 80 serves the React app, static and media files and passes `/api/` and `/admin/` to Gunicorn (`chipgear.service`, 127.0.0.1:8000).
 
-GitHub Actions deploys it: `.github/workflows/deploy.yml`. It runs after every push to `main` (only if the tests pass) or by hand (Actions → Deploy → Run workflow).
+GitHub Actions deploys it through `.github/workflows/deploy.yml`. The workflow is triggered manually (Actions → Deploy → Run workflow). It does not deploy automatically on pushes to `main`.
 
 What a deploy does:
 
@@ -71,10 +71,10 @@ Port 22 must be open in the Oracle security list for GitHub's runners (it usuall
 
 ## First deploy
 
-1. Run the workflow by hand on the branch you want to publish.
+1. Run the workflow manually from the `main` branch (Actions → Deploy → Run workflow).
 2. Confirm the pre-restart checks, backup path and migration plan in the Actions log.
 3. Open the site and check the home page, a product, login and the admin panel (`/admin/`).
-4. After that, every push to `main` deploys by itself and keeps the server database and user uploads.
+4. Future deployments must also be started manually; pushes to `main` do not trigger deployment. Each deployment keeps the server database and user uploads.
 
 ## Rollback
 
