@@ -96,7 +96,7 @@ Make sure the output shows Python 3.12 before proceeding.
 
 ```bash
 py -3.12 -m venv .venv
-.venv\Scripts\activate
+.venv\\Scripts\\activate
 ```
 
 **Linux / macOS:**
@@ -171,13 +171,15 @@ Run:
 python manage.py migrate
 ```
 
-To populate a fresh database with the sample product catalog, load the fixtures:
+To populate a fresh database with the sample product catalog, load all fixture files from the directory in one command:
 
 ```bash
-python manage.py loaddata fixtures/goods/import
+python manage.py shell -c "from pathlib import Path; from django.core.management import call_command; p = Path('fixtures/goods/import'); files = sorted(p.glob('*.json'), key=lambda f: (f.name != 'categories.json', f.name)); call_command('loaddata', *[str(f) for f in files])"
 ```
 
-This loads the categories and hardware products included in the repository. It is intended for initial local setup; it does not restore users, carts, orders, or a full database snapshot. Product images are stored separately in `media/` and are already included in the repository.
+The command loads `categories.json` first so product fixtures can reference existing categories, then loads the remaining JSON files in alphabetical order. Any new JSON fixture added to this directory is included automatically. Run it from the project root.
+
+This is intended for initial local setup on a fresh database; it does not restore users, carts, orders, or a full database snapshot. Product images are stored separately in `media/` and are already included in the repository.
 
 ### 7. Run the development server
 
