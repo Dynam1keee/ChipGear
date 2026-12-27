@@ -14,6 +14,7 @@ the ones of a guest in the session.
 from django.db.models import Case, Count, IntegerField, OuterRef, Subquery, Sum, Value, When
 from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
+from rest_framework import serializers
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -114,6 +115,7 @@ class RecentlyViewedView(APIView):
 
 SUGGESTIONS_LIMIT = 4
 SUGGESTIONS_MIN_LENGTH = 2
+SUGGESTIONS_MAX_LENGTH = 200
 
 
 class SearchSuggestionsView(APIView):
@@ -124,6 +126,10 @@ class SearchSuggestionsView(APIView):
         category = request.query_params.get('category', '').strip()
         if len(text) < SUGGESTIONS_MIN_LENGTH:
             return Response([])
+        if len(text) > SUGGESTIONS_MAX_LENGTH:
+            raise serializers.ValidationError({
+                'q': f'Ensure this field has no more than {SUGGESTIONS_MAX_LENGTH} characters.'
+            })
 
         sold = (
             OrderItem.objects.filter(product=OuterRef('pk'))
