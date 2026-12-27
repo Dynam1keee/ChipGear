@@ -131,8 +131,6 @@ class LoginTests(AuthApiTestCase):
         self.assertEqual(self.client.get(reverse('api:login')).status_code, 405)
 
 
-
-
 @override_settings(CACHES={
     'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'},
 })
