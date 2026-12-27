@@ -86,7 +86,6 @@ jobs:
           echo "Running database production preflight..."
           "$PYTHON" - <<'PY'
           import os
-          import re
           import sys
 
           os.environ["DJANGO_SETTINGS_MODULE"] = "site_app.settings"
@@ -118,32 +117,8 @@ jobs:
                       "SQLite production preflight passed: DEBUG=False, "
                       "DB_ENGINE=sqlite, SQLite backend, integrity_check=ok."
                   )
-              elif database_engine == "oracle":
-                  if configured_backend != "django.db.backends.oracle":
-                      fail("DB_ENGINE=oracle but the configured backend is not Oracle.")
-                  with connection.cursor() as cursor:
-                      cursor.execute(
-                          "SELECT SYS_CONTEXT('USERENV', 'SESSION_USER'), "
-                          "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA'), "
-                          "SYS_CONTEXT('USERENV', 'SERVICE_NAME') FROM DUAL"
-                      )
-                      database_user, current_schema, service_name = cursor.fetchone()
-
-                  if str(database_user).upper() != "CHIPGEAR_APP":
-                      fail("The Oracle session user is not CHIPGEAR_APP.")
-                  if str(current_schema).upper() != "CHIPGEAR_APP":
-                      fail("The Oracle current schema is not CHIPGEAR_APP.")
-                  if not re.search(
-                      r"(?:^|_)chipgear_low(?:\.|$)",
-                      str(service_name).lower(),
-                  ):
-                      fail("The Oracle service is not chipgear_low.")
-                  print(
-                      "Oracle cutover preflight passed: DEBUG=False, DB_ENGINE=oracle, "
-                      "CHIPGEAR_APP, chipgear_low."
-                  )
               else:
-                  fail("DB_ENGINE must be explicitly set to sqlite or oracle.")
+                  fail("DB_ENGINE must be explicitly set to sqlite.")
           except SystemExit:
               raise
           except Exception as error:

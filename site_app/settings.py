@@ -106,37 +106,22 @@ if DB_ENGINE is None:
         DB_ENGINE = 'sqlite'
     else:
         raise ImproperlyConfigured(
-            "DB_ENGINE must be set to 'sqlite' or 'oracle' when DEBUG is disabled."
+            "DB_ENGINE must be set to 'sqlite' when DEBUG is disabled."
         )
 else:
     DB_ENGINE = DB_ENGINE.strip().lower()
 
-if DB_ENGINE not in {'sqlite', 'oracle'}:
+if DB_ENGINE != 'sqlite':
     raise ImproperlyConfigured(
-        f"Invalid DB_ENGINE {DB_ENGINE!r}; expected 'sqlite' or 'oracle'."
+        f"Invalid DB_ENGINE {DB_ENGINE!r}; expected 'sqlite'."
     )
 
-if DB_ENGINE == 'oracle':
-    DATABASES = {
-        'default': {
-            'ENGINE': 'django.db.backends.oracle',
-            'NAME': os.environ.get('ORACLE_DSN', 'chipgear_low'),
-            'USER': os.environ.get('ORACLE_USER', ''),
-            'PASSWORD': os.environ.get('ORACLE_PASSWORD', ''),
-            'OPTIONS': {
-                'config_dir': os.environ.get('ORACLE_CONFIG_DIR', r'D:\CHIPGEAR_WALLET'),
-                'wallet_location': os.environ.get('ORACLE_WALLET_LOCATION', r'D:\CHIPGEAR_WALLET'),
-                'wallet_password': os.environ.get('ORACLE_WALLET_PASSWORD', ''),
-            },
-        }
+DATABASES = {
+    'default': {
+        'ENGINE': 'django.db.backends.sqlite3',
+        'NAME': BASE_DIR / 'db.sqlite3',
     }
-else:
-    DATABASES = {
-        'default': {
-            'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': BASE_DIR / 'db.sqlite3',
-        }
-    }
+}
 
 
 # Password validation
