@@ -7,6 +7,8 @@ tied to their account. A user can only see and change their own cart.
 """
 from decimal import Decimal
 
+from django.db import IntegrityError, transaction
+from django.db.models import F
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers
 from rest_framework.response import Response
@@ -47,20 +49,52 @@ class CartItemListView(APIView):
         data = AddToCartSerializer(data=request.data)
         data.is_valid(raise_exception=True)
 
-        product = get_object_or_404(Product, id=data.validated_data['product_id'])
-        item = user_cart_items(request).filter(product=product).first()
-        new_quantity = item.quantity + 1 if item else 1
+        with transaction.atomic():
+            product = get_object_or_404(
+                Product.objects.select_for_update(),
+                id=data.validated_data['product_id'],
+            )
+            carts = get_user_carts(request)
+            item = carts.filter(product=product).first()
 
-        if new_quantity > product.quantity:
-            raise serializers.ValidationError({'product_id': 'Not enough items in stock.'})
-
-        if item:
-            item.quantity = new_quantity
-            item.save()
-        elif request.user.is_authenticated:
-            Cart.objects.create(user=request.user, product=product, quantity=1)
-        else:
-            Cart.objects.create(session_key=request.session.session_key, product=product, quantity=1)
+            if item:
+                updated = carts.filter(
+                    pk=item.pk, quantity__lt=product.quantity
+                ).update(quantity=F('quantity') + 1)
+                if not updated:
+                    raise serializers.ValidationError(
+                        {'product_id': 'Not enough items in stock.'}
+                    )
+            else:
+                if product.quantity < 1:
+                    raise serializers.ValidationError(
+                        {'product_id': 'Not enough items in stock.'}
+                    )
+                owner = (
+                    {'user': request.user}
+                    if request.user.is_authenticated
+                    else {'session_key': request.session.session_key}
+                )
+                try:
+                    # The unique constraint is the final guard against two
+                    # requests creating the same cart line concurrently.
+                    with transaction.atomic():
+                        Cart.objects.create(
+                            **owner, product=product, quantity=1
+                        )
+                except IntegrityError:
+                    # Another request may have inserted the line after our
+                    # initial lookup. Increment it atomically instead.
+                    item = carts.filter(product=product).first()
+                    if item is None:
+                        raise
+                    updated = carts.filter(
+                        pk=item.pk, quantity__lt=product.quantity
+                    ).update(quantity=F('quantity') + 1)
+                    if not updated:
+                        raise serializers.ValidationError(
+                            {'product_id': 'Not enough items in stock.'}
+                        )
 
         return cart_response(request)
 

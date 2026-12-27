@@ -39,6 +39,16 @@ class Product(models.Model):
         verbose_name = 'Product'
         verbose_name_plural = 'All products'
         ordering = ['id']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(price__gte=0),
+                name='product_price_non_negative',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(discount__lte=100),
+                name='product_discount_at_most_100',
+            ),
+        ]
     
     def __str__(self):
         return self.name
