@@ -144,6 +144,11 @@ class SearchSuggestionsTests(DiscoveryTestCase):
         self.assertEqual(len(self.suggest(q='mouse')), discovery.SUGGESTIONS_LIMIT)
         self.assertEqual(self.suggest(q='MOUSE 7'), ['Mouse 7'])
 
+    def test_search_text_length_is_limited(self):
+        response = self.client.get(reverse('api:search_suggestions'), {'q': 'x' * (discovery.SUGGESTIONS_MAX_LENGTH + 1)})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('q', response.json())
+
     def test_best_sellers_come_first(self):
         self.sell(self.products[5], quantity=3)
         self.sell(self.products[2], quantity=9)
