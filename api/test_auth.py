@@ -1,6 +1,5 @@
 import json
 
-from django.conf import settings
 from django.core.cache import cache
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
@@ -15,10 +14,6 @@ STRONG_PASSWORD = 'Xk9!mQ2#rTz'
 @override_settings(
     CACHES={
         'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'},
-    },
-    REST_FRAMEWORK={
-        **settings.REST_FRAMEWORK,
-        'DEFAULT_THROTTLE_RATES': {'auth_login': '100/min', 'auth_register': '100/min'},
     },
 )
 class AuthApiTestCase(TestCase):
@@ -144,12 +139,6 @@ class LoginTests(AuthApiTestCase):
         self.assertEqual(self.client.get(reverse('api:login')).status_code, 405)
 
 
-@override_settings(
-    REST_FRAMEWORK={
-        **settings.REST_FRAMEWORK,
-        'DEFAULT_THROTTLE_RATES': {'auth_login': '5/min', 'auth_register': '3/hour'},
-    },
-)
 class AuthenticationThrottleTests(AuthApiTestCase):
 
     def test_login_is_limited_to_five_attempts_per_minute(self):
