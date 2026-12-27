@@ -46,7 +46,7 @@ The first version of the site (server-rendered Django templates) is kept in the 
 ### Mobile layout
 ![Mobile layout](docs/screenshots/mobile.png)
 
-The folder `screenshots/` keeps the interface of the first version of the site.
+The folder `docs/screenshots/legacy/` keeps screenshots of the first server-rendered version of the site.
 
 ## Technologies
 
@@ -264,7 +264,7 @@ ChipGear/
 ├── fixtures/goods/import/ # Product catalog JSON data
 ├── media/              # Uploaded media files
 ├── docs/screenshots/   # Screenshots for this README
-├── screenshots/        # Screenshots of the first version of the site
+│   └── legacy/         # Screenshots of the first server-rendered version
 │
 ├── db.sqlite3          # Local runtime SQLite database (not committed)
 ├── manage.py
