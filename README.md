@@ -4,7 +4,7 @@
 
 ChipGear is an online store for computer hardware. The backend is a Django REST API. The frontend is a single-page app built with React 19 and TypeScript.
 
-The application supports SQLite and Oracle Database through `python-oracledb`. Production currently uses SQLite. Oracle configuration and SQLite-to-Oracle data transfer have been prepared and tested separately; production has not been switched to Oracle.
+The application uses SQLite as its database.
 
 **Live Demo:** [Visit ChipGear](http://92.5.126.107/)
 
@@ -54,7 +54,6 @@ The folder `screenshots/` keeps the interface of the first version of the site.
 
 - Python 3.12
 - Django 6.1.4 and Django REST Framework 3.18.3
-- SQLite and Oracle Database support through `oracledb` 26.2.0
 - Pillow
 - Gunicorn (production WSGI server)
 
@@ -135,27 +134,11 @@ DB_ENGINE=sqlite
 
 Replace `your-generated-secret-key` with the key generated in the previous step.
 
-`DJANGO_SECRET_KEY` is required. `DJANGO_DEBUG` enables development mode, `DJANGO_ALLOWED_HOSTS` specifies the allowed host names, and `DB_ENGINE` selects the database backend. Supported values are `sqlite` and `oracle`; use `sqlite` for the local setup below. Local development with `DJANGO_DEBUG=True` defaults to SQLite if `DB_ENGINE` is omitted, but setting it explicitly is recommended. With `DJANGO_DEBUG=False`, `DB_ENGINE` must be set explicitly.
+`DJANGO_SECRET_KEY` is required. `DJANGO_DEBUG` enables development mode, `DJANGO_ALLOWED_HOSTS` specifies the allowed host names, and `DB_ENGINE` selects the database backend. The only supported value is `sqlite`. Local development with `DJANGO_DEBUG=True` defaults to SQLite if `DB_ENGINE` is omitted, but setting it explicitly is recommended. With `DJANGO_DEBUG=False`, `DB_ENGINE` must be set explicitly.
 
 **Note:** `DJANGO_DEBUG=True` is intended for local development only. Do not enable it in a production environment.
 
 The `.env` file should not be committed to the repository.
-
-#### Oracle configuration
-
-To use Oracle instead of SQLite, set `DB_ENGINE=oracle` and provide the connection and Wallet settings:
-
-```env
-DB_ENGINE=oracle
-ORACLE_DSN=chipgear_low
-ORACLE_USER=your_oracle_username
-ORACLE_PASSWORD=your_oracle_password
-ORACLE_CONFIG_DIR=/path/to/wallet
-ORACLE_WALLET_LOCATION=/path/to/wallet
-ORACLE_WALLET_PASSWORD=your_wallet_password
-```
-
-Keep passwords and Wallet files outside Git. `ORACLE_CONFIG_DIR` and `ORACLE_WALLET_LOCATION` must point to the Wallet configuration and files used by your environment. The Oracle backend is available in the code, but production continues to use SQLite until a separately planned data migration and cutover.
 
 ### 6. Apply database migrations
 
